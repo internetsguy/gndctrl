@@ -125,7 +125,9 @@ Deliver a short report containing, at minimum:
    agents other than Claude Code, Codex, Cursor and Gemini CLI are contract-governed
    only; the Codex/Cursor/Gemini adapters are tested against documented payloads, not
    live sessions; per-zone read tracking is per-doc,
-   not per-zone.
+   not per-zone. Edits that change the zone registry in a `.gndctrl` ask the user in
+   Claude Code; in Codex, Cursor and Gemini CLI the agent is warned and must ask, and a
+   retry of the same edit goes through, so that step is on the agent's honour.
 4. The standing rules the user should know: locked zones need them, not you; one agent
    per zone; `GNDCTRL_AGENT_CLASS` opt-in for class floors.
 

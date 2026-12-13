@@ -48,6 +48,26 @@ the reference platform's dispatch gate. Checks run in order; first deny wins:
    not a mention of the filename in prose). The deny message now names the resolved zone
    and its stability so the agent can Grep straight to the right section.
 
+**Editing the zone file itself.** Upkeep of the `.gndctrl` (logbook entries, notes,
+gotchas, version bumps) goes straight through. An edit that changes the zone registry
+(adds or removes a zone, or changes a zone's `stability`, `paths` or
+`minimum_agent_class`), deletes the doc, or leaves it unparseable is a high-level change,
+because it changes what every agent may edit:
+
+- **Claude Code:** the hook answers `ask`. You get an OK prompt that lists the exact
+  changes (for example `VAULT stability locked → active`), and the agent is told at the
+  same moment that it's about to make a governance change and must not work around a no.
+- **Codex, Cursor, Gemini CLI:** none of them supports `ask` for edits yet, so the first
+  attempt is denied with the same warning and an instruction to get your OK. The same
+  edit retried in the same session then goes through once; a different change warns
+  again. That retry is on the agent's honour. Cursor shows you the warning's first line.
+
+Zone detection compares the parsed zones before and after the edit (PyYAML). Without
+PyYAML it compares the zone-related lines instead. For a Codex patch it looks at the
+changed lines. When a tool's input doesn't show the new text, it treats the edit as a
+zone change. Turn the prompt off with `ATC_ZONE_FILE_PROMPT_OFF=1`; locked zones stay
+hard blocks either way.
+
 **How the file resolves to a zone:** the hook parses the project `.gndctrl` zone
 registry and matches the file against each zone's `paths[]` patterns. When more than one
 zone matches (a broad `"*"` catch-all and a specific `"legal/*"` locked zone), the

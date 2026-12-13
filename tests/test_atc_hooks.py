@@ -228,12 +228,87 @@ class SessionStartTests(HookCase):
             self.assertIn("proj.gndctrl", out["hookSpecificOutput"]["additionalContext"])
 
 
+@unittest.skipUnless(HAVE_YAML, "zone-change detection compares parsed zones (PyYAML)")
+class ZoneFilePromptTests(HookCase):
+    """Edits to the .gndctrl itself: upkeep goes through, zone changes need an OK."""
+
+    def claude_edit(self, old, new):
+        return {"session_id": "c1", "cwd": self.proj, "transcript_path": "",
+                "hook_event_name": "PreToolUse", "tool_name": "Edit",
+                "tool_input": {"file_path": self.doc, "old_string": old, "new_string": new}}
+
+    def test_claude_asks_user_and_tells_agent(self):
+        rc, out = self.run_hook(EDIT, self.claude_edit("stability: locked", "stability: active"))
+        h = out["hookSpecificOutput"]
+        self.assertEqual(h["permissionDecision"], "ask")
+        self.assertIn("VAULT stability locked → active", h["permissionDecisionReason"])
+        self.assertIn("high-level change", h["additionalContext"])
+
+    def test_claude_doc_upkeep_goes_through(self):
+        rc, out = self.run_hook(EDIT, self.claude_edit('version: "0.1.0"', 'version: "0.1.1"'))
+        self.assertAllowed(rc, out)
+
+    def test_claude_write_adding_a_zone_asks(self):
+        p = {"session_id": "c1", "cwd": self.proj, "tool_name": "Write",
+             "tool_input": {"file_path": self.doc,
+                            "content": DOC + "  API:\n    stability: active\n    paths: [\"api/*\"]\n"}}
+        rc, out = self.run_hook(EDIT, p)
+        self.assertIn("adds zone API", out["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_breaking_the_yaml_is_flagged(self):
+        rc, out = self.run_hook(EDIT, self.claude_edit("zones:", "zones: [oops"))
+        self.assertIn("unparseable", out["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_gemini_warns_once_then_lets_the_same_edit_through(self):
+        p = gemini_tool(self.proj, "replace", {"file_path": self.doc, "old_string": "src/*",
+                                               "new_string": "src/*\", \"lib/*"})
+        rc, out = self.run_hook(EDIT, p, "gemini")
+        self.assertDenied("gemini", rc, out)
+        self.assertIn("CORE paths", out["reason"])
+        self.assertAllowed(*self.run_hook(EDIT, p, "gemini"))
+        # the OK was used up: the same change asks again next time
+        self.assertDenied("gemini", *self.run_hook(EDIT, p, "gemini"))
+
+    def test_a_different_change_needs_its_own_ok(self):
+        a = gemini_tool(self.proj, "replace", {"file_path": self.doc, "old_string": "stability: locked",
+                                               "new_string": "stability: active"})
+        b = gemini_tool(self.proj, "replace", {"file_path": self.doc, "old_string": "stability: active",
+                                               "new_string": "stability: stable"})
+        self.assertDenied("gemini", *self.run_hook(EDIT, a, "gemini"))
+        self.assertDenied("gemini", *self.run_hook(EDIT, b, "gemini"))
+
+    def test_cursor_delete_of_zone_file_warns_the_user(self):
+        rc, out = self.run_hook(EDIT, cursor_tool(self.proj, "Delete", {"path": self.doc}), "cursor")
+        self.assertDenied("cursor", rc, out)
+        self.assertIn("deletes this zone file", out["user_message"])
+
+    def test_codex_patch_on_zone_lines_warns_but_logbook_patch_does_not(self):
+        def patch(minus, plus):
+            return {"session_id": "codex-1", "cwd": self.proj, "tool_name": "apply_patch",
+                    "tool_input": {"command": f"*** Begin Patch\n*** Update File: proj.gndctrl\n@@\n"
+                                              f"-{minus}\n+{plus}\n*** End Patch\n"}}
+        zone = patch("    stability: locked", "    stability: active")
+        self.assertDenied("codex", *self.run_hook(EDIT, zone, "codex"))
+        self.assertAllowed(*self.run_hook(EDIT, zone, "codex"))
+        self.assertAllowed(*self.run_hook(EDIT, patch('version: "0.1.0"', 'version: "0.1.1"'), "codex"))
+
+    def test_locked_zone_files_still_hard_blocked(self):
+        p = gemini_tool(self.proj, "write_file", {"file_path": os.path.join(self.proj, "secrets/k"),
+                                                  "content": "x"})
+        for _ in range(2):
+            self.assertDenied("gemini", *self.run_hook(EDIT, p, "gemini"))
+
+    def test_off_switch(self):
+        self.env["ATC_ZONE_FILE_PROMPT_OFF"] = "1"
+        self.assertAllowed(*self.run_hook(EDIT, self.claude_edit("stability: locked", "stability: active")))
+
+
 class InstallerWiringTests(unittest.TestCase):
     """Runs install.sh's agent-wiring block against a throwaway HOME."""
 
     def setUp(self):
-        src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                                "install.sh")).read()
+        with open(os.path.join(ROOT, "install.sh")) as f:
+            src = f.read()
         opener = "HOOK_DIR=\"$HOOK_DIR\" python3 - <<'PY'\n"
         start = src.index(opener) + len(opener)
         self.block = src[start:src.index("\nPY\n", start)]

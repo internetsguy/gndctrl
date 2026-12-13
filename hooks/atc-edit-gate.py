@@ -21,6 +21,10 @@ harness. Checks run in this order — first deny wins:
   4. DOC READ         governing *.gndctrl not Read this session → deny (v1 gate,
                       with the proven tool_use transcript check).
 
+Edits to the .gndctrl doc itself skip 1–4. Upkeep goes through; an edit that changes
+the zone registry asks the user first (Claude: permissionDecision "ask"; other agents:
+warn once, then allow the same edit on retry). See check_zone_file_edit().
+
 Zone resolution mirrors the production gate: parse the project .gndctrl zones
 registry (YAML), match the edited file against each zone's paths[] patterns,
 MOST RESTRICTIVE stability wins on multi-match — a locked file must never slip
@@ -444,14 +448,242 @@ def _governing_docs(fp):
         d = parent
 
 
+# ── Zone-file changes: warn and get the user's OK ─────────────────────────────
+# Editing the .gndctrl doc itself is how zones get created, retiered or unlocked.
+# Ordinary doc upkeep (logbook entries, notes, gotchas) goes straight through. An
+# edit that changes the zone registry (a zone added or removed, its stability,
+# paths or minimum_agent_class) is a high-level change:
+#   claude  → permissionDecision "ask": Claude Code shows the user an OK prompt,
+#             and additionalContext tells the agent what it's about to change.
+#   others  → Codex, Cursor and Gemini CLI have no working "ask" for edits, so the
+#             first attempt is denied with the warning and an instruction to get
+#             the user's OK; the same edit retried in the same session goes
+#             through once. That retry is on the agent's honour, and the hooks
+#             say so in the docs.
+
+_ZONE_LINE_RE = re.compile(
+    r"^\s*(?:zones|stability|paths|minimum_agent_class)\s*:|^\s*-\s+\S|^ {1,4}[A-Za-z0-9_.-]+\s*:\s*$")
+
+
+def _zone_view(text):
+    """{zone: (stability, min_class, paths)} from doc text; None if it can't be parsed
+    (no PyYAML, or invalid YAML)."""
+    try:
+        import yaml
+    except Exception:
+        return None
+    try:
+        raw = yaml.safe_load(text) if text.strip() else {}
+    except Exception:
+        return None
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        return None
+    zones = raw.get("zones") if isinstance(raw.get("zones"), dict) else {}
+    out = {}
+    for zid, z in zones.items():
+        z = z if isinstance(z, dict) else {}
+        out[str(zid)] = (
+            str(z.get("stability", "active")).lower(),
+            str(z["minimum_agent_class"]).lower() if z.get("minimum_agent_class") else "none",
+            tuple(str(p).strip() for p in (z.get("paths") or []) if str(p).strip()),
+        )
+    return out
+
+
+def _proposed_text(current, ti):
+    """The doc's text after this edit, when the tool input says it; else None."""
+    for k in ("content", "contents", "file_text", "text"):
+        if isinstance(ti.get(k), str):
+            return ti[k]
+    edits = ti.get("edits") if isinstance(ti.get("edits"), list) else None
+    if edits is None:
+        edits = [ti]
+    text = current
+    applied = False
+    for e in edits:
+        if not isinstance(e, dict):
+            return None
+        old = e.get("old_string", e.get("old_str"))
+        new = e.get("new_string", e.get("new_str"))
+        if not isinstance(old, str) or not isinstance(new, str):
+            return None
+        if old not in text:
+            return None
+        text = text.replace(old, new) if e.get("replace_all") else text.replace(old, new, 1)
+        applied = True
+    return text if applied else None
+
+
+def _patch_section(patch, fp, cwd):
+    """(action, lines) for fp's part of a Codex apply_patch, or (None, [])."""
+    action, lines, mine = None, [], False
+    for line in str(patch).splitlines():
+        m = re.match(r"^\*\*\* (Add|Update|Delete) File: (.+?)\s*$", line)
+        if m:
+            mine = _abs(m.group(2), cwd) == fp
+            if mine:
+                action = m.group(1)
+            continue
+        m = re.match(r"^\*\*\* Move to: (.+?)\s*$", line)
+        if m:
+            if _abs(m.group(1), cwd) == fp:
+                action, mine = "Add", True
+            continue
+        if line.startswith("*** "):
+            mine = False
+            continue
+        if mine:
+            lines.append(line)
+    return action, lines
+
+
+def _describe(before, after):
+    out = []
+    for zid in sorted(set(before) - set(after)):
+        out.append(f"removes zone {zid} ({before[zid][0]})")
+    for zid in sorted(set(after) - set(before)):
+        st, cls, paths = after[zid]
+        out.append(f"adds zone {zid} ({st}, {', '.join(paths) or 'no paths'})")
+    for zid in sorted(set(before) & set(after)):
+        (s0, c0, p0), (s1, c1, p1) = before[zid], after[zid]
+        if s0 != s1:
+            out.append(f"{zid} stability {s0} → {s1}")
+        if c0 != c1:
+            out.append(f"{zid} minimum agent class {c0} → {c1}")
+        if p0 != p1:
+            out.append(f"{zid} paths {', '.join(p0) or 'none'} → {', '.join(p1) or 'none'}")
+    return out
+
+
+def zone_change_summary(fp, canon):
+    """List of plain-language zone changes this edit makes to doc `fp`; [] if none."""
+    data = canon.get("raw") or {}
+    ti = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
+    tool = str(data.get("tool_name") or "")
+    try:
+        with open(fp, encoding="utf-8") as fh:
+            current = fh.read()
+    except Exception:
+        current = ""
+
+    if tool == "Delete":
+        return ["deletes this zone file, which switches zone checks off here"]
+    if AGENT == "codex" and tool == "apply_patch":
+        patch = ti.get("command") or ti.get("input") or ti.get("patch") or ""
+        if isinstance(patch, list):
+            patch = "\n".join(str(x) for x in patch)
+        action, lines = _patch_section(patch, fp, canon["cwd"])
+        if action == "Delete":
+            return ["deletes this zone file, which switches zone checks off here"]
+        if action == "Add":
+            proposed = "\n".join(l[1:] for l in lines if l.startswith("+"))
+        else:
+            changed = [l[1:] for l in lines if l[:1] in "+-" and not l.startswith(("+++", "---"))]
+            return (["changes zone definitions (stability, paths or class floors)"]
+                    if any(_ZONE_LINE_RE.search(l) for l in changed) else [])
+    else:
+        proposed = _proposed_text(current, ti)
+        if proposed is None:
+            return ["changes this zone file (the hook couldn't tell which parts)"]
+
+    before, after = _zone_view(current), _zone_view(proposed)
+    if after is None and before:
+        return ["leaves the zone file unparseable, which switches zone checks off here"]
+    if before is None or after is None:
+        a = [l for l in current.splitlines() if _ZONE_LINE_RE.search(l)]
+        b = [l for l in proposed.splitlines() if _ZONE_LINE_RE.search(l)]
+        return ["changes zone definitions (stability, paths or class floors)"] if a != b else []
+    return _describe(before, after)
+
+
+def _ack_file(session_id):
+    return _ledger_file(session_id)[:-5] + ".zone-acks.json"
+
+
+def _take_ack(session_id, key):
+    """True (and consumes it) if this exact zone change was already warned about."""
+    try:
+        f = _ack_file(session_id)
+        with open(f, encoding="utf-8") as fh:
+            keys = json.load(fh)
+        if key in keys:
+            keys.remove(key)
+            with open(f, "w", encoding="utf-8") as fh:
+                json.dump(keys, fh)
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _store_ack(session_id, key):
+    try:
+        f = _ack_file(session_id)
+        os.makedirs(os.path.dirname(f), exist_ok=True)
+        try:
+            with open(f, encoding="utf-8") as fh:
+                keys = json.load(fh)
+        except Exception:
+            keys = []
+        keys = (keys + [key])[-200:]
+        with open(f, "w", encoding="utf-8") as fh:
+            json.dump(keys, fh)
+    except Exception:
+        pass
+
+
+def check_zone_file_edit(fp, canon):
+    """Warn (Claude: ask the user) when an edit to a .gndctrl changes its zones."""
+    if os.environ.get("ATC_ZONE_FILE_PROMPT_OFF") == "1":
+        return
+    changes = zone_change_summary(fp, canon)
+    if not changes:
+        return
+    doc = os.path.basename(fp)
+    what = "; ".join(changes)
+    agent_note = (
+        f"⚠ gndctrl Air Traffic Control — you are about to change zone governance in {doc}: "
+        f"{what}.\nThis is a high-level change: it alters which files every agent may edit "
+        f"and how carefully. Only make it if the user asked for this zone change. If the user "
+        f"declines, do not retry it or make the same change another way (shell, another "
+        f"file, or splitting the edit).")
+    if AGENT == "claude":
+        print(json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "ask",
+            "permissionDecisionReason": f"gndctrl: this edit changes zone rules in {doc}: {what}. "
+                                        f"Approve only if you want these zones changed.",
+            "additionalContext": agent_note,
+        }}))
+        sys.exit(0)
+
+    session = canon["session_id"]
+    if not session:
+        return  # can't remember a warning without a session id → fail open
+    import hashlib
+    key = hashlib.sha256(f"{fp}\n{what}".encode()).hexdigest()[:24]
+    if _take_ack(session, key):
+        return
+    _store_ack(session, key)
+    deny(
+        f"⚠ gndctrl: this edit changes zone rules in {doc} ({what}). The agent must ask you "
+        f"before it retries.\n"
+        f"{agent_note}\n"
+        f"Stop now and tell the user exactly which zones change and why, and ask for their OK. "
+        f"Only if they say yes, retry this same edit: it will go through once.")
+
+
 def check_edit(fp, canon):
     """Deny (exits) if editing `fp` is not cleared; return normally to allow."""
     govern_dir, docs = _governing_docs(fp)
     if not govern_dir:
         return
 
-    # Maintaining a .gndctrl doc itself is always allowed.
+    # Maintaining a .gndctrl doc itself is allowed; a change to its zones asks first.
     if fp in (os.path.abspath(x) for x in docs):
+        check_zone_file_edit(fp, canon)
         return
 
     relfile = os.path.relpath(fp, govern_dir)
@@ -535,6 +767,7 @@ def main():
 
     try:
         canon = normalize(data)
+        canon["raw"] = data
     except Exception:
         allow()
 
