@@ -31,7 +31,7 @@ across all copies.)
 | Level | What provides it | Agents covered |
 |---|---|---|
 | **Contract text** (honor system) | The markdown files above | All of them |
-| **Hook gate** (hard deny before edit) | Claude Code PreToolUse hook | Claude Code only |
+| **Hook gate** (hard deny before edit) | The ATC hooks in [`hooks/`](../hooks/), run with `--agent <name>` | Claude Code, Codex, Cursor, Gemini CLI |
 | **Harness gate** (hard deny at dispatch) | Run `gndctrl preflight --task` (Phase 5, see `../docs/design/`) in the platform that launches the agent; refuse dispatch on non-zero clearance | Any agent, any provider — enforcement lives in the harness, not the agent |
 
 The harness gate is the intended end-state for multi-agent deployments: one check in the

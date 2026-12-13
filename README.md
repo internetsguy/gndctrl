@@ -24,10 +24,10 @@ Think of it as **Air Traffic Control for your codebase.**
 | Spec v0.1.0 | ✓ Complete |
 | Reference fleet implementation | ✓ Running in production |
 | CLI (`init` · `audit` · `preflight` · `zones` · `lock`) | ✓ Built — runs from source |
-| **Air Traffic Control** — edit gate + ops gate (Claude Code hooks) | ✓ Shipped — `hooks/`, installed by `install.sh` |
+| **Air Traffic Control** — edit gate + ops gate (Claude Code, Codex, Cursor, Gemini CLI hooks) | ✓ Shipped — `hooks/`, installed by `install.sh` |
 | Dispatch gate + zone locks — all agents (Claude / Codex / Kilo) | ✓ Running in production (pyChisel) |
 | Commit-time gating (GitHub Action / pre-commit) | Planned |
-| Provider adapters | Claude / Codex / Kilo contract-governed; ATC hooks are Claude-only |
+| Provider adapters | Claude / Codex / Kilo contract-governed; ATC hooks for Claude Code, Codex, Cursor, Gemini CLI |
 | `curl \| bash` installer (CLI + ATC hooks) | ✓ `install.sh` |
 | Published packages (PyPI / npm) + `gndctrl.dev` vanity URL | Planned |
 | Hosted platform (gndctrl.dev) | Planned |
@@ -88,8 +88,8 @@ In both modes, runtime zone-lock state lives in a machine-managed `.gndctrl.lock
 ## Air Traffic Control — mechanical enforcement
 
 Zone markers are only advice until something *makes* an agent read them. **Air Traffic
-Control (ATC)** is that something: two [Claude Code](https://claude.com/claude-code)
-`PreToolUse` hooks (in [`hooks/`](hooks/)) that deny a tool call until the governing
+Control (ATC)** is that something: two pre-tool hooks (in [`hooks/`](hooks/)) for
+[Claude Code](https://claude.com/claude-code), Codex, Cursor and Gemini CLI that deny a tool call until the governing
 `.gndctrl` has actually been read in the current session. The agent reads the zone, then
 retries — the user is never prompted. This is what turns "read the governing document
 before you act" from prose nobody follows into a tripwire that self-corrects.

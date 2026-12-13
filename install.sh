@@ -158,10 +158,136 @@ else:
     print("  settings.json already wires both ATC gates — left unchanged")
 PY
 
+# ── Other coding agents: Codex, Cursor, Gemini CLI ────────────────────────────
+# The same three hook files speak each agent's hook format when run with
+# --agent <name>. Wire them only for agents that are installed (their config
+# directory exists). Idempotent, backs up each file first, and never rewrites a
+# config file it can't parse (it prints the manual steps instead).
+HOOK_DIR="$HOOK_DIR" python3 - <<'PY'
+import json, os, shutil
+
+H = os.environ["HOOK_DIR"]
+EDIT = os.path.join(H, "atc-edit-gate.py")
+OPS = os.path.join(H, "atc-ops-gate.py")
+SESS = os.path.join(H, "atc-session-start.py")
+home = os.path.expanduser("~")
+
+def cmd(hook, agent):
+    return f'python3 "{hook}" --agent {agent}'
+
+def load(path):
+    """Return (config, ok). Missing file -> ({}, True); unparseable -> (None, False)."""
+    if not os.path.exists(path):
+        return {}, True
+    try:
+        with open(path) as f:
+            text = f.read()
+        cfg = json.loads(text) if text.strip() else {}
+        return (cfg, True) if isinstance(cfg, dict) else (None, False)
+    except Exception:
+        return None, False
+
+def save(path, cfg):
+    if os.path.exists(path):
+        shutil.copy2(path, path + ".bak")
+    tmp = path + ".gndctrl-tmp"
+    with open(tmp, "w") as f:
+        json.dump(cfg, f, indent=2)
+        f.write("\n")
+    os.replace(tmp, path)
+
+def mentions(entries, basename):
+    return any(basename in json.dumps(e) for e in entries if isinstance(e, dict))
+
+def wire_nested(path, root_key, events, agent, manual):
+    """Claude-style shape: {root_key: {Event: [{matcher, hooks: [{type, command}]}]}}."""
+    cfg, ok = load(path)
+    if not ok:
+        print(f"  ! {path} isn't valid JSON — left untouched. Add these hooks by hand:")
+        print("    " + manual)
+        return
+    hooks = cfg.setdefault(root_key, {})
+    if not isinstance(hooks, dict):
+        print(f"  ! {path}: '{root_key}' isn't an object — left untouched. Add by hand:\n    {manual}")
+        return
+    added = []
+    for event, matcher, hook in events:
+        lst = hooks.setdefault(event, [])
+        if not isinstance(lst, list) or mentions(lst, os.path.basename(hook)):
+            continue
+        entry = {"hooks": [{"type": "command", "command": cmd(hook, agent)}]}
+        if matcher:
+            entry = {"matcher": matcher, **entry}
+        lst.append(entry)
+        added.append(f"{event}:{os.path.basename(hook)}")
+    if added:
+        save(path, cfg)
+        print(f"  Wired {agent}: {', '.join(added)} → {path}")
+    else:
+        print(f"  {agent}: ATC hooks already wired in {path} — left unchanged")
+
+# Codex — ~/.codex/hooks.json. apply_patch carries edits; reads happen in the shell.
+codex_dir = os.path.join(home, ".codex")
+if os.path.isdir(codex_dir):
+    wire_nested(
+        os.path.join(codex_dir, "hooks.json"), "hooks",
+        [("PreToolUse", "^(apply_patch|Edit|Write|Bash|shell|exec_command)$", EDIT),
+         ("PreToolUse", "^(Bash|shell|exec_command)$", OPS),
+         ("SessionStart", "startup|resume", SESS)],
+        "codex", "see hooks/README.md → Codex")
+    print("    Codex runs new hooks only after you trust them: open Codex and run /hooks.")
+
+# Gemini CLI — ~/.gemini/settings.json, "hooks" object.
+gemini_dir = os.path.join(home, ".gemini")
+if os.path.isdir(gemini_dir):
+    wire_nested(
+        os.path.join(gemini_dir, "settings.json"), "hooks",
+        [("BeforeTool", "write_file|replace|read_file|read_many_files|grep_search|run_shell_command", EDIT),
+         ("BeforeTool", "run_shell_command", OPS),
+         ("SessionStart", None, SESS)],
+        "gemini", "see hooks/README.md → Gemini CLI")
+    print("    Gemini CLI lists hooks under /hooks; enable them there if it asks.")
+
+# Cursor — ~/.cursor/hooks.json, flat shape: {"version": 1, "hooks": {event: [{command, matcher?}]}}.
+cursor_dir = os.path.join(home, ".cursor")
+if os.path.isdir(cursor_dir):
+    path = os.path.join(cursor_dir, "hooks.json")
+    cfg, ok = load(path)
+    if not ok or not isinstance(cfg.get("hooks", {}), dict):
+        print(f"  ! {path} isn't valid hooks JSON — left untouched. Add by hand: see hooks/README.md → Cursor")
+    else:
+        cfg.setdefault("version", 1)
+        hooks = cfg.setdefault("hooks", {})
+        added = []
+        for event, matcher, hook in [
+            ("preToolUse", "Write|Edit|MultiEdit|StrReplace|Delete|Read|Grep|Shell", EDIT),
+            ("beforeReadFile", None, EDIT),
+            ("preToolUse", "Shell", OPS),
+            ("sessionStart", None, SESS),
+        ]:
+            lst = hooks.setdefault(event, [])
+            if not isinstance(lst, list):
+                continue
+            base = os.path.basename(hook)
+            if any(base in json.dumps(e) for e in lst if isinstance(e, dict)):
+                continue
+            entry = {"command": cmd(hook, "cursor")}
+            if matcher:
+                entry["matcher"] = matcher
+            lst.append(entry)
+            added.append(f"{event}:{base}")
+        if added:
+            save(path, cfg)
+            print(f"  Wired cursor: {', '.join(added)} → {path}")
+        else:
+            print(f"  cursor: ATC hooks already wired in {path} — left unchanged")
+PY
+
 echo ""
 green "  ✓ gndctrl + Air Traffic Control installed"
 echo ""
-echo "  Enforcement is now live in new Claude Code sessions:"
+echo "  Enforcement is now live in new Claude Code sessions (and Codex, Cursor and"
+echo "  Gemini CLI sessions, if they were found above):"
 echo "    • edit gate — zone-aware: locked zones deny always, zone locks respected,"
 echo "                  class floors enforced (GNDCTRL_AGENT_CLASS), doc-read required"
 echo "    • ops gate  — blocks a hazardous command until its governing doc is read"

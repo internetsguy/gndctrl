@@ -6,8 +6,9 @@ gndctrl's broader enforcement (which also includes the dispatch gate and zone lo
 the whole of it. ATC's job is narrow and mechanical: "read the governing document before
 you act" stops being prose nobody follows and becomes a tripwire that self-corrects.
 
-These are [Claude Code](https://claude.com/claude-code) `PreToolUse` hooks. They deny a
-tool call with a reason; the agent reads the named document, then retries. The user is
+These are pre-tool hooks for [Claude Code](https://claude.com/claude-code), Codex,
+Cursor and Gemini CLI (see [Other agents](#other-agents-codex-cursor-gemini-cli) below).
+They deny a tool call with a reason; the agent reads the named document, then retries. The user is
 never prompted. There are two deny gates — edits and commands — plus a session-start injector that
 announces governance when a session opens:
 
@@ -17,7 +18,8 @@ announces governance when a session opens:
 | **Ops gate** | `atc-ops-gate.py` | `PreToolUse` · denies any `Bash` command matching a governed **ops hazard** until its doc is read |
 | **Session-start** | `atc-session-start.py` | `SessionStart` · announces governed projects + the pre-flight rule at session open (injects context, never denies) |
 
-`install.sh` installs and wires both gates automatically. The sections below document
+`install.sh` installs and wires both gates automatically, for Claude Code and for any
+of Codex, Cursor or Gemini CLI it finds installed. The sections below document
 what each does and how to configure it; you only touch this by hand if you want to
 customize.
 
@@ -193,3 +195,46 @@ If you'd rather wire it yourself:
      }
    }
    ```
+
+---
+
+## Other agents: Codex, Cursor, Gemini CLI
+
+The same three files run under each agent's hook system. Pass `--agent <name>` (or set
+`GNDCTRL_AGENT`); without it they behave exactly as the Claude Code hooks always have.
+Each file reads that agent's input shape and answers in that agent's deny format.
+
+| Agent | Config file `install.sh` wires | Events · matcher | Deny format |
+|---|---|---|---|
+| **Codex** | `~/.codex/hooks.json` | `PreToolUse` edit gate `^(apply_patch\|Edit\|Write\|Bash\|shell\|exec_command)$`, ops gate `^(Bash\|shell\|exec_command)$`; `SessionStart` | `hookSpecificOutput.permissionDecision: "deny"` |
+| **Cursor** | `~/.cursor/hooks.json` (`version: 1`) | `preToolUse` edit gate `Write\|Edit\|MultiEdit\|StrReplace\|Delete\|Read\|Grep\|Shell`, ops gate `Shell`; `beforeReadFile` edit gate; `sessionStart` | `permission: "deny"` + `agent_message`, exit 2 |
+| **Gemini CLI** | `~/.gemini/settings.json` (`hooks`) | `BeforeTool` edit gate `write_file\|replace\|read_file\|read_many_files\|grep_search\|run_shell_command`, ops gate `run_shell_command`; `SessionStart` | `{"decision": "deny", "reason": …}` |
+
+Commands look like `python3 "/home/you/.claude/hooks/atc-edit-gate.py" --agent codex`.
+
+**How "read the doc" is proven.** Claude Code's transcript is parsed for a `Read` of the
+`.gndctrl`. The other agents' transcripts aren't a stable format, so the hooks keep a small
+per-session read ledger instead (`~/.gndctrl/atc-reads/`, or `$GNDCTRL_STATE_DIR`). A read
+is recorded when the agent uses its read tool on a `.gndctrl` (Cursor `Read`/`Grep` and
+`beforeReadFile`, Gemini `read_file`/`read_many_files`/`grep_search`) or runs a shell read
+of one (`cat`, `sed -n`, `head`, `grep`, `rg`, …), which is how Codex reads. A shell
+command that *writes* to the doc (`>`/`>>`) doesn't count, and reading `.gndctrl.locks`
+doesn't count. Sessions don't share reads.
+
+**Codex** edits through `apply_patch`; every file named in the patch
+(`*** Add/Update/Delete File:`, `*** Move to:`) is checked, and the first deny wins.
+
+**Trust steps.** Codex skips new or changed hooks until you trust them: open Codex and run
+`/hooks`. Gemini CLI fingerprints hooks and lists them under `/hooks`; enable them there if
+it asks. Cursor picks up `~/.cursor/hooks.json` on its next start.
+
+**Limits, stated plainly.**
+- These adapters are tested against each agent's documented hook payloads, not yet in
+  live sessions of each agent.
+- Codex's own docs call hooks "a useful guardrail, not a complete enforcement boundary".
+- Cursor doesn't fully document the `tool_input` fields for every tool, so the edit gate
+  accepts several common path keys (`file_path`, `path`, `target_file`, …).
+- As with Claude Code, a file written through the shell isn't seen by the edit gate.
+- The read ledger is a local file; like the environment switches, an agent that sets out
+  to cheat can edit it.
+

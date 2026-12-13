@@ -26,10 +26,204 @@ Fail-OPEN on any internal error (never brick the shell because of a hook bug).
 Fail-CLOSED only on the deterministic "this command is a known hazard and you have
 not read its doc this session."
 
+Multi-agent: installed with `--agent codex|cursor|gemini` the same file gates the
+shell tool of Codex CLI (Bash), Cursor (Shell) and Gemini CLI (run_shell_command).
+Outside Claude Code the "doc read this session" proof comes from the shared read
+ledger (see atc-edit-gate.py), which both gates write when the agent reads a doc.
+
 Disable: set ATC_OPS_GATE_OFF=1, or remove the Bash PreToolUse entry from
 ~/.claude/settings.json.
 """
 import sys, os, json, re, glob
+
+
+# ── Agent dialects ────────────────────────────────────────────────────────────
+# One hook file serves several agent runtimes. The installer passes --agent per
+# runtime; with no flag the hook behaves exactly as the original Claude Code hook.
+#   claude  Claude Code   PreToolUse   tool_name Edit|Write|NotebookEdit|Bash|Read
+#   codex   Codex CLI     PreToolUse   tool_name apply_patch (patch text in
+#                                      tool_input.command) | Bash
+#   cursor  Cursor        preToolUse   tool_name Write|Edit|Delete|Read|Grep|Shell,
+#                         beforeReadFile / beforeShellExecution (top-level fields)
+#   gemini  Gemini CLI    BeforeTool   write_file|replace|read_file|read_many_files|
+#                                      grep_search|run_shell_command
+# Deny output differs per runtime (see deny()). Non-Claude runtimes don't share
+# Claude's transcript format, so proof-of-read comes from a small per-session read
+# ledger (~/.gndctrl/atc-reads/) that these hooks write when they see a read.
+# Keep this block identical in atc-edit-gate.py and atc-ops-gate.py.
+AGENTS = ("claude", "codex", "cursor", "gemini")
+
+
+def _agent_from_argv():
+    argv = sys.argv[1:]
+    for i, a in enumerate(argv):
+        if a.startswith("--agent="):
+            v = a.split("=", 1)[1]
+            break
+        if a == "--agent" and i + 1 < len(argv):
+            v = argv[i + 1]
+            break
+    else:
+        v = os.environ.get("GNDCTRL_AGENT", "claude")
+    v = (v or "claude").strip().lower()
+    return v if v in AGENTS else "claude"
+
+
+AGENT = _agent_from_argv()
+
+_EDIT_TOOLS = {
+    "claude": {"Edit", "Write", "NotebookEdit"},
+    "codex": {"apply_patch", "Edit", "Write"},
+    "cursor": {"Write", "Edit", "MultiEdit", "StrReplace", "Delete"},
+    "gemini": {"write_file", "replace"},
+}
+_SHELL_TOOLS = {
+    "claude": {"Bash"},
+    "codex": {"Bash", "shell", "exec_command"},
+    "cursor": {"Shell", "Bash"},
+    "gemini": {"run_shell_command"},
+}
+_READ_TOOLS = {
+    "claude": {"Read"},
+    "codex": set(),          # Codex reads files through the shell
+    "cursor": {"Read", "Grep"},
+    "gemini": {"read_file", "read_many_files", "grep_search"},
+}
+_PATH_KEYS = ("file_path", "notebook_path", "path", "target_file", "filePath",
+              "absolute_path", "dir_path")
+_PATCH_FILE_RE = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+?)\s*$|^\*\*\* Move to: (.+?)\s*$",
+                            re.MULTILINE)
+_READ_VERB_RE = re.compile(r"(?:^|[\s;&|(`])(?:cat|head|tail|sed|awk|less|more|grep|egrep|fgrep|rg|nl|bat|view)\b")
+
+
+def _abs(p, cwd):
+    p = os.path.expanduser(str(p).strip())
+    return os.path.abspath(p if os.path.isabs(p) else os.path.join(cwd or os.getcwd(), p))
+
+
+def normalize(data):
+    """Map any runtime's hook payload to one shape:
+    {kind: edit|shell|read|other, paths: [abs...], command, session_id, transcript, cwd}."""
+    ti = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
+    roots = data.get("workspace_roots") or []
+    cwd = data.get("cwd") or (roots[0] if isinstance(roots, list) and roots else "") or os.getcwd()
+    session = str(data.get("session_id") or data.get("conversation_id") or "")
+    out = {"kind": "other", "paths": [], "command": "", "session_id": session,
+           "transcript": data.get("transcript_path") or "", "cwd": cwd}
+    tool = str(data.get("tool_name") or "")
+    event = str(data.get("hook_event_name") or "")
+
+    if AGENT == "cursor" and event == "beforeReadFile":
+        out["kind"] = "read"
+        if data.get("file_path"):
+            out["paths"] = [_abs(data["file_path"], cwd)]
+        return out
+    if AGENT == "cursor" and event == "beforeShellExecution":
+        out["kind"], out["command"] = "shell", str(data.get("command") or "")
+        return out
+
+    if tool in _EDIT_TOOLS[AGENT]:
+        out["kind"] = "edit"
+        if AGENT == "codex" and tool == "apply_patch":
+            text = ti.get("command") or ti.get("input") or ti.get("patch") or ""
+            if isinstance(text, list):
+                text = "\n".join(str(x) for x in text)
+            out["paths"] = [_abs(a or b, cwd) for a, b in _PATCH_FILE_RE.findall(str(text))]
+        else:
+            for k in _PATH_KEYS:
+                if isinstance(ti.get(k), str) and ti[k].strip():
+                    out["paths"] = [_abs(ti[k], cwd)]
+                    break
+    elif tool in _SHELL_TOOLS[AGENT]:
+        cmd = ti.get("command") or ti.get("cmd") or ""
+        if isinstance(cmd, list):
+            cmd = " ".join(str(x) for x in cmd)
+        out["kind"], out["command"] = "shell", str(cmd)
+    elif tool in _READ_TOOLS[AGENT]:
+        out["kind"] = "read"
+        for k in _PATH_KEYS:
+            if isinstance(ti.get(k), str) and ti[k].strip():
+                out["paths"].append(_abs(ti[k], cwd))
+                break
+        for p in (ti.get("paths") or []) if isinstance(ti.get("paths"), list) else []:
+            out["paths"].append(_abs(p, cwd))
+    return out
+
+
+def shell_reads(command, cwd, wanted=None):
+    """Files a shell command reads with cat/sed/grep/... Only tokens that are, or end
+    with, one of `wanted` basenames (default: any *.gndctrl) count; a token written to
+    with `>` does not."""
+    try:
+        if not command or not _READ_VERB_RE.search(command):
+            return []
+        found = []
+        for tok in re.findall(r"""[^\s'"`;|&<>()]+""", command):
+            base = os.path.basename(tok)
+            if wanted is not None:
+                if base not in wanted:
+                    continue
+            elif not base.endswith(".gndctrl"):
+                continue
+            if re.search(r">>?\s*" + re.escape(tok) + r"(?:\s|$)", command):
+                continue
+            p = _abs(tok, cwd)
+            found.extend(glob.glob(p) if any(c in tok for c in "*?[") else [p])
+        return found
+    except Exception:
+        return []
+
+
+def _ledger_file(session_id):
+    import hashlib
+    base = os.environ.get("GNDCTRL_STATE_DIR") or os.path.expanduser("~/.gndctrl/atc-reads")
+    key = hashlib.sha256(f"{AGENT}:{session_id}".encode()).hexdigest()[:32]
+    return os.path.join(base, key + ".json")
+
+
+def record_reads(session_id, paths):
+    """Remember that this session read `paths`. Fail-silent; bounded size."""
+    if not session_id or not paths:
+        return
+    try:
+        f = _ledger_file(session_id)
+        os.makedirs(os.path.dirname(f), exist_ok=True)
+        try:
+            with open(f, encoding="utf-8") as fh:
+                seen = json.load(fh).get("read", [])
+        except Exception:
+            seen = []
+        merged = list(dict.fromkeys(list(seen) + [os.path.abspath(p) for p in paths]))[-2000:]
+        tmp = f + f".{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"agent": AGENT, "read": merged}, fh)
+        os.replace(tmp, f)
+    except Exception:
+        pass
+
+
+def ledger_has_read(session_id, docs):
+    """True iff this session's ledger shows a read of one of `docs` (abs path or
+    basename match, same rule as the Claude transcript check). No session id → can't
+    verify → True (fail open)."""
+    if not session_id:
+        return True
+    try:
+        with open(_ledger_file(session_id), encoding="utf-8") as fh:
+            seen = json.load(fh).get("read", [])
+    except Exception:
+        return False
+    doc_abs = set(os.path.abspath(x) for x in docs)
+    doc_base = set(os.path.basename(x) for x in docs)
+    return any(p in doc_abs or os.path.basename(p) in doc_base for p in seen)
+
+
+_READ_HINT = {
+    "claude": "Read",
+    "codex": "read it with a shell command (e.g. `grep -n ZONE_ID file` then `sed -n 'A,Bp' file`)",
+    "cursor": "Read",
+    "gemini": "read_file",
+}
 
 
 def allow():
@@ -37,7 +231,17 @@ def allow():
 
 
 def deny(reason: str):
-    print(json.dumps({
+    """Block the tool call in the current runtime's own format."""
+    if AGENT == "cursor":
+        print(json.dumps({"permission": "deny",
+                          "user_message": reason.splitlines()[0],
+                          "agent_message": reason}))
+        sys.stderr.write(reason + "\n")
+        sys.exit(2)
+    if AGENT == "gemini":
+        print(json.dumps({"decision": "deny", "reason": reason}))
+        sys.exit(0)
+    print(json.dumps({  # claude + codex share this shape
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
@@ -107,9 +311,15 @@ def main():
         data = json.load(sys.stdin)
     except Exception:
         allow()
-    if data.get("tool_name") != "Bash":
+    if not isinstance(data, dict):
         allow()
-    command = (data.get("tool_input") or {}).get("command") or ""
+    try:
+        canon = normalize(data)
+    except Exception:
+        allow()
+    if canon["kind"] != "shell":
+        allow()
+    command = canon["command"]
     if not command:
         allow()
 
@@ -117,7 +327,15 @@ def main():
     if not hazards:
         allow()
 
-    transcript = data.get("transcript_path") or ""
+    session = canon["session_id"]
+    if AGENT != "claude":
+        # Remember reads of hazard docs (and *.gndctrl docs) done through the shell,
+        # so a later hazardous command in the same session is cleared.
+        wanted = {os.path.basename(h.get("doc") or "") for h in hazards if h.get("doc")}
+        record_reads(session, shell_reads(command, canon["cwd"], wanted) +
+                     shell_reads(command, canon["cwd"]))
+
+    transcript = canon["transcript"]
     for hz in hazards:
         pattern = hz.get("pattern")
         doc = hz.get("doc")
@@ -128,16 +346,21 @@ def main():
                 continue
         except re.error:
             continue  # bad regex in registry → skip that hazard, don't block
-        if _doc_read_this_session(transcript, doc):
-            continue  # already read the hazard doc this session → allow
+        if AGENT == "claude":
+            if _doc_read_this_session(transcript, doc):
+                continue  # already read the hazard doc this session → allow
+        elif ledger_has_read(session, [os.path.expanduser(doc)]):
+            continue
         sev = hz.get("severity", "high")
         reason = hz.get("reason", "")
+        how = ("Grep/Read the relevant zone (not the whole file)" if AGENT == "claude"
+               else f"Locate the relevant zone and {_READ_HINT[AGENT]} (not the whole file)")
         deny(
             f"⛔ gndctrl Air Traffic Control — ops command not cleared (severity: {sev}).\n"
             f"This command is a governed hazard. Before running it, read the governing "
             f"document so you know the blast radius and recovery:\n    {doc}\n"
             + (f"\n{reason}\n" if reason else "")
-            + "\nGrep/Read the relevant zone (not the whole file), then retry the command. "
+            + f"\n{how}, then retry the command. "
             "This gate exists because the most dangerous actions on a platform are commands, "
             "not edits — and a documented hazard is worthless if nobody reads it before "
             "acting. (Override for one command only if you're certain: ATC_OPS_GATE_OFF=1.)"
