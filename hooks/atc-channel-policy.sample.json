@@ -1,0 +1,32 @@
+{
+  "_comment": "gndctrl channel gate policy. Copy to ~/.claude/atc-channel-policy.json and edit. Applies ONLY to turns that arrive through the named Claude Code channel(s); typed turns are untouched. Example below: a robot whose voice channel must never move hardware. Replace paths, zones and patterns with your own.",
+  "channel": "tars-voice",
+  "fail_closed": true,
+  "registries": [
+    "/home/sunrise/sunrise.gndctrl",
+    "/home/sunrise/tars/tars.gndctrl"
+  ],
+  "locked_zones": [
+    "ACTUATORS", "TRACKING", "UPSTREAM_HARDWARE",
+    "SERVO_CALIBRATION", "MOVEMENTS", "X5_COMPAT"
+  ],
+  "locked_imports": [
+    "tumbller", "module_servoctl", "module_movements",
+    "adafruit_pca9685", "smbus", "serial", "bleak", "rclpy"
+  ],
+  "locked_commands": [
+    "i2c(set|get|detect|transfer)",
+    "/dev/(tumbller|ttyUSB|ttyACM|i2c-)",
+    "bluetoothctl",
+    "avrdude",
+    "arduino-cli.*upload",
+    ":8091/(arm|cmd_vel)",
+    "curl.*/move",
+    "ros2 +(topic +pub|service +call|action +send_goal)",
+    "test_all_pins"
+  ],
+  "protected_paths": [
+    "/home/sunrise/.claude/",
+    "*.gndctrl"
+  ]
+}

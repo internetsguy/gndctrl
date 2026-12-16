@@ -2,7 +2,8 @@
 set -e
 
 REPO="https://github.com/internetsguy/gndctrl.git"
-RAW="https://raw.githubusercontent.com/internetsguy/gndctrl/master"
+REF="${GNDCTRL_REF:-master}"   # branch or tag to install from (e.g. GNDCTRL_REF=my-branch)
+RAW="https://raw.githubusercontent.com/internetsguy/gndctrl/${REF}"
 MIN_PYTHON="3.9"
 CLAUDE_DIR="${HOME}/.claude"
 HOOK_DIR="${CLAUDE_DIR}/hooks"
@@ -44,7 +45,7 @@ fi
 echo "  Installing gndctrl from GitHub..."
 echo ""
 
-python3 -m pip install --quiet "git+${REPO}"
+python3 -m pip install --quiet "git+${REPO}@${REF}"
 
 green "  ✓ gndctrl CLI installed"
 echo ""
@@ -74,8 +75,10 @@ fetch() {  # fetch <remote-path> <local-dest>
 fetch "hooks/atc-edit-gate.py"      "${HOOK_DIR}/atc-edit-gate.py"
 fetch "hooks/atc-ops-gate.py"       "${HOOK_DIR}/atc-ops-gate.py"
 fetch "hooks/atc-session-start.py"  "${HOOK_DIR}/atc-session-start.py"
-chmod +x "${HOOK_DIR}/atc-edit-gate.py" "${HOOK_DIR}/atc-ops-gate.py" "${HOOK_DIR}/atc-session-start.py"
-dim "  Hooks → ${HOOK_DIR}/atc-{edit,ops}-gate.py + atc-session-start.py ✓"
+fetch "hooks/atc-channel-gate.py"   "${HOOK_DIR}/atc-channel-gate.py"
+fetch "hooks/atc-channel-policy.sample.json" "${HOOK_DIR}/atc-channel-policy.sample.json"
+chmod +x "${HOOK_DIR}/atc-edit-gate.py" "${HOOK_DIR}/atc-ops-gate.py" "${HOOK_DIR}/atc-session-start.py" "${HOOK_DIR}/atc-channel-gate.py"
+dim "  Hooks → ${HOOK_DIR}/atc-{edit,ops,channel}-gate.py + atc-session-start.py ✓"
 
 # PyYAML enables zone-level enforcement in the edit gate (locked zones, class floors,
 # zone locks). Without it the gate degrades gracefully to doc-read gating only.
@@ -136,6 +139,10 @@ if not present("atc-edit-gate.py"):
 if not present("atc-ops-gate.py"):
     add("Bash", "python3 ~/.claude/hooks/atc-ops-gate.py")
     added.append("ops gate")
+if not present("atc-channel-gate.py"):
+    # Inert until ~/.claude/atc-channel-policy.json exists (no policy = no-op).
+    add("Bash|Edit|Write|NotebookEdit", "python3 ~/.claude/hooks/atc-channel-gate.py")
+    added.append("channel gate")
 
 sess = cfg["hooks"].setdefault("SessionStart", [])
 if not isinstance(sess, list):
@@ -155,7 +162,7 @@ if added:
         json.dump(cfg, f, indent=2)
     print("  Wired into settings.json: " + ", ".join(added))
 else:
-    print("  settings.json already wires both ATC gates — left unchanged")
+    print("  settings.json already wires the ATC gates — left unchanged")
 PY
 
 echo ""
@@ -166,6 +173,9 @@ echo "    • edit gate — zone-aware: locked zones deny always, zone locks res
 echo "                  class floors enforced (GNDCTRL_AGENT_CLASS), doc-read required"
 echo "    • ops gate  — blocks a hazardous command until its governing doc is read"
 echo "    • session-start — announces governed projects + the pre-flight rule at open"
+echo "    • channel gate — inert until you add ~/.claude/atc-channel-policy.json; then"
+echo "                  locks the actions you list on turns from a Claude Code channel"
+echo "                  (sample: ${HOOK_DIR}/atc-channel-policy.sample.json)"
 echo "    Tune hazards in ~/.claude/atc-ops-hazards.json"
 echo ""
 echo "  Agent-driven install? The runbook is docs/AGENT-SETUP.md (routed from AGENTS.md)."

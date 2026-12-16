@@ -9,15 +9,17 @@ you act" stops being prose nobody follows and becomes a tripwire that self-corre
 These are [Claude Code](https://claude.com/claude-code) `PreToolUse` hooks. They deny a
 tool call with a reason; the agent reads the named document, then retries. The user is
 never prompted. There are two deny gates — edits and commands — plus a session-start injector that
-announces governance when a session opens:
+announces governance when a session opens, and an optional channel gate for turns that arrive
+through a Claude Code channel:
 
 | Hook | File | Event · what it does |
 |---|---|---|
 | **Edit gate** | `atc-edit-gate.py` | `PreToolUse` · denies any `Edit`/`Write`/`NotebookEdit` inside a gndctrl-governed project until its `.gndctrl` is read; v2 also enforces locked zones, zone locks, and class floors |
 | **Ops gate** | `atc-ops-gate.py` | `PreToolUse` · denies any `Bash` command matching a governed **ops hazard** until its doc is read |
 | **Session-start** | `atc-session-start.py` | `SessionStart` · announces governed projects + the pre-flight rule at session open (injects context, never denies) |
+| **Channel gate** | `atc-channel-gate.py` | `PreToolUse` · on a turn from a configured Claude Code channel, denies listed commands, locked-zone scripts and protected-path edits; nothing clears it. Inert without a policy file |
 
-`install.sh` installs and wires both gates automatically. The sections below document
+`install.sh` installs and wires all of these automatically. The sections below document
 what each does and how to configure it; you only touch this by hand if you want to
 customize.
 
@@ -141,10 +143,67 @@ Disable: `ATC_SESSION_START_OFF=1`, or remove the SessionStart entry from
 
 ---
 
+## The channel gate (`atc-channel-gate.py`)
+
+The edit and ops gates clear an action once its governing doc has been Read. That is
+the right bar for an agent at a keyboard. It is the wrong bar for a turn that arrives
+through a [Claude Code channel](https://code.claude.com/docs/en/channels), such as a
+robot's voice channel: anyone in the room can start that turn, and a spoken "yes" can
+answer a permission prompt. The channel gate adds a level nothing in the session can
+clear: on a channel turn, the actions you list are denied — no doc read, allow rule or
+yes gets them through. On every other turn the hook does nothing.
+
+**How it tells the turns apart.** Claude Code writes each incoming message to the
+session transcript (the same file the other gates read). A channel event carries a
+`<channel source="NAME" ...>` tag. The gate takes the latest turn start: a human
+message (typed) or an entry carrying the tag (channel). Tool results and assistant
+text are never turn starts, so nothing the agent prints or reads changes the verdict.
+
+**What it denies on a channel turn** (policy fields in brackets):
+
+| Check | Example |
+|---|---|
+| Bash command matches a pattern `[locked_commands]` | `curl localhost:8091/arm`, `i2cset ...` |
+| A script it runs, or `-c` code, mentions a locked module or pattern — comments count `[locked_imports]` | `python3 tools/servo_centre.py` (imports `serial`) |
+| A script it runs is in a locked zone of a listed registry — any matching zone, not only the most restrictive `[registries, locked_zones]` | `python3 tars-apps/tars-speech/tracking_client.py` (TRACKING) |
+| `python3 -m` with a locked module | `python3 -m serial.tools.miniterm` |
+| Edit/Write in a locked zone or protected path; Bash that could write a protected path `[protected_paths]` | `sed -i ... sunrise.gndctrl`, `>> ~/.claude/settings.json` |
+
+It checks what a command **runs**, not what it mentions: `cat tools/servo_centre.py`
+passes, `python3 tools/servo_centre.py` does not. It sees through `sudo`, `env`,
+`timeout`, `nohup`, `VAR=value` prefixes, `bash -c '...'`, chains (`;`, `&&`, `|`) and
+`source`. A script that doesn't exist is allowed (nothing runs).
+
+**Policy.** `ATC_CHANNEL_POLICY`, else `~/.claude/atc-channel-policy.json`. No file =
+the hook is a no-op, so installing it changes nothing until you write one. Start from
+`atc-channel-policy.sample.json`. `channel` (or a `channels` list) names the channel
+source(s) to gate.
+
+**Failure mode — the one deliberate difference from the other gates.** They fail open
+so a hook bug never bricks editing. This gate fails open on typed turns (it never acts
+there) but fails **closed** on a channel turn: if it can't read the policy, a registry
+(PyYAML missing counts) or a script, it denies the run or edit. A channel turn can
+always be redone from the keyboard; a wrong allow on a voice turn can move hardware.
+Set `"fail_closed": false` to fail open instead.
+
+**Limits.** A command built to hide what it runs (encoded payloads, code fetched at run
+time, a script that sources another that sources a third) can get past text checks.
+It is a fence, not a sandbox — keep physical safeguards and the channel server's own
+checks.
+
+**Tests.** `python3 -m unittest discover -s hooks/tests -v` (stdlib; PyYAML for the zone
+cases). They only feed the hook JSON; nothing is executed.
+
+Disable: remove its PreToolUse entry, or start Claude Code with
+`ATC_CHANNEL_GATE_OFF=1` in its environment.
+
+---
+
 ## Install
 
 The recommended path is the repo installer, which copies both hooks, seeds the hazard
-registry, and merges the `PreToolUse` entries into `~/.claude/settings.json` idempotently:
+registry, and merges the `PreToolUse` entries into `~/.claude/settings.json` idempotently.
+Set `GNDCTRL_REF=<branch>` to install from a branch instead of `master`:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/internetsguy/gndctrl/master/install.sh | bash
@@ -161,7 +220,9 @@ curl -fsSL https://raw.githubusercontent.com/internetsguy/gndctrl/master/install
 If you'd rather wire it yourself:
 
 1. Copy the hooks somewhere stable, e.g. `~/.claude/hooks/atc-edit-gate.py`,
-   `~/.claude/hooks/atc-ops-gate.py`, and `~/.claude/hooks/atc-session-start.py`.
+   `~/.claude/hooks/atc-ops-gate.py`, `~/.claude/hooks/atc-session-start.py` and
+   `~/.claude/hooks/atc-channel-gate.py` (plus `~/.claude/atc-channel-policy.json`
+   if you use channels).
 2. (Ops gate only) copy `atc-ops-hazards.sample.json` to `~/.claude/atc-ops-hazards.json`
    and replace the examples with your own hazards.
 3. Register both in `~/.claude/settings.json`:
@@ -180,6 +241,12 @@ If you'd rather wire it yourself:
            "matcher": "Bash",
            "hooks": [
              { "type": "command", "command": "python3 ~/.claude/hooks/atc-ops-gate.py" }
+           ]
+         },
+         {
+           "matcher": "Bash|Edit|Write|NotebookEdit",
+           "hooks": [
+             { "type": "command", "command": "python3 ~/.claude/hooks/atc-channel-gate.py" }
            ]
          }
        ],
