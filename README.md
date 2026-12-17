@@ -17,17 +17,17 @@ Think of it as **Air Traffic Control for your codebase.**
 
 ## Status
 
-**Pre-release.** Battle-tested and hardened inside **pyChisel** — a production multi-tenant AI dev platform — as the reference fleet-mode implementation.
+**Pre-release.** Battle-tested and hardened inside a production multi-tenant AI dev platform, the reference fleet-mode deployment.
 
 | Phase | Status |
 |---|---|
 | Spec v0.1.0 | ✓ Complete |
 | Reference fleet implementation | ✓ Running in production |
 | CLI (`init` · `audit` · `preflight` · `zones` · `lock`) | ✓ Built — runs from source |
-| **Air Traffic Control** — edit gate + ops gate (Claude Code hooks) | ✓ Shipped — `hooks/`, installed by `install.sh` |
-| Dispatch gate + zone locks — all agents (Claude / Codex / Kilo) | ✓ Running in production (pyChisel) |
+| **Air Traffic Control** — edit gate + ops gate (Claude Code, Codex, Cursor, Gemini CLI, Qwen Code, Hermes Agent, goose, OpenCode) | ✓ Shipped — `hooks/`, installed by `install.sh` |
+| Dispatch gate + zone locks — all agents (Claude / Codex / Kilo) | ✓ Running in production (reference deployment) |
 | Commit-time gating (GitHub Action / pre-commit) | Planned |
-| Provider adapters | Claude / Codex / Kilo contract-governed; ATC hooks are Claude-only |
+| Provider adapters | Claude / Codex / Kilo contract-governed; ATC hooks for Claude Code, Codex, Cursor, Gemini CLI, Qwen Code, Hermes Agent, goose, OpenCode |
 | `curl \| bash` installer (CLI + ATC hooks) | ✓ `install.sh` |
 | Published packages (PyPI / npm) + `gndctrl.dev` vanity URL | Planned |
 | Hosted platform (gndctrl.dev) | Planned |
@@ -88,9 +88,11 @@ In both modes, runtime zone-lock state lives in a machine-managed `.gndctrl.lock
 ## Air Traffic Control — mechanical enforcement
 
 Zone markers are only advice until something *makes* an agent read them. **Air Traffic
-Control (ATC)** is that something: two [Claude Code](https://claude.com/claude-code)
-`PreToolUse` hooks (in [`hooks/`](hooks/)) that deny a tool call until the governing
-`.gndctrl` has actually been read in the current session. The agent reads the zone, then
+Control (ATC)** is that something: two pre-tool hooks (in [`hooks/`](hooks/)) for
+[Claude Code](https://claude.com/claude-code), Codex, Cursor, Gemini CLI, Qwen Code, Hermes Agent, goose and
+OpenCode that deny a tool call until the governing `.gndctrl` has actually been read in the
+current session. Local models (Ollama and the like) are covered through the agent that runs
+them. The agent reads the zone, then
 retries — the user is never prompted. This is what turns "read the governing document
 before you act" from prose nobody follows into a tripwire that self-corrects.
 
@@ -121,7 +123,7 @@ Or from a clone:
 
 ```bash
 pip install -e .          # from the repo root — the CLI
-./install.sh              # CLI + Air Traffic Control hooks
+./install.sh              # CLI + Air Traffic Control hooks, from this checkout
 ```
 
 Then, in any project:

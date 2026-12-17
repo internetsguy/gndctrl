@@ -7,8 +7,8 @@ It is NOT part of the `.gndctrl` document — keeping volatile lock state out of
 is what keeps the document byte-stable for prompt caching (see the spec's Cache-Stable
 Documents section). The file is gitignored and safe to delete when no agent sessions are active.
 
-Format (stable — the pChisel harness reimplements the same bytes in
-chisel-base/backend/gndctrl_gate.py; keep the two in sync):
+Format (stable — a platform harness may reimplement the same bytes, as the reference
+deployment does; keep any such reimplementation in sync):
 
     {"zones": {"AUTH_CORE": {"pid": 4821, "provider": "codex",
                              "holder": "session-or-user-id",

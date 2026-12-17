@@ -16,11 +16,13 @@ Two hard prohibitions for the whole runbook:
 
 - [ ] `python3 --version` → 3.9+
 - [ ] `python3 -m pip --version` → exits 0
-- [ ] Determine the runtime: is this Claude Code? The ATC hooks (edit gate, ops gate,
-      session-start) are Claude Code `PreToolUse`/`SessionStart` hooks. On any other
-      agent runtime, Phases 1's hook steps don't apply — install the CLI only, apply the
-      agent contract from `docs/contracts/`, and tell the user enforcement is
+- [ ] Determine the runtime. The ATC hooks (edit gate, ops gate, session-start) run
+      under Claude Code, Codex, Cursor and Gemini CLI; `install.sh` wires each one whose
+      config directory (`~/.claude`, `~/.codex`, `~/.cursor`, `~/.gemini`) exists. On
+      any other agent runtime, Phase 1's hook steps don't apply — install the CLI only,
+      apply the agent contract from `docs/contracts/`, and tell the user enforcement is
       contract-governed (honor system) until a commit-time gate or harness gate exists.
+      On Codex, tell the user to trust the new hooks with `/hooks`.
 
 ## Phase 1 — Install the CLI + hooks
 
@@ -120,8 +122,12 @@ Deliver a short report containing, at minimum:
    marked degraded/skipped/not-testable, with reasons.
 3. What is NOT enforced on this install (be explicit; this list is honest, not
    optional): Bash-mediated file writes bypass the edit gate; no commit-time gate;
-   non-Claude agents are contract-governed only; per-zone read tracking is per-doc,
-   not per-zone.
+   agents other than Claude Code, Codex, Cursor and Gemini CLI are contract-governed
+   only; the Codex/Cursor/Gemini adapters are tested against documented payloads, not
+   live sessions; per-zone read tracking is per-doc,
+   not per-zone. Edits that change the zone registry in a `.gndctrl` ask the user in
+   Claude Code; in Codex, Cursor and Gemini CLI the agent is warned and must ask, and a
+   retry of the same edit goes through, so that step is on the agent's honour.
 4. The standing rules the user should know: locked zones need them, not you; one agent
    per zone; `GNDCTRL_AGENT_CLASS` opt-in for class floors.
 
