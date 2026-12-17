@@ -22,7 +22,7 @@ path each agent reads:
 | Anything else | Its system-prompt / rules file | The contract is plain markdown — paste it wherever the agent takes standing instructions. |
 
 One source file, many install paths — a deployment script should `cp` from
-`docs/contracts/<mode>-mode-contract.md` to each path. (In the pChisel reference deployment, the
+`docs/contracts/<mode>-mode-contract.md` to each path. (In the reference deployment, the
 container entrypoint seeds four paths per container from one file and verifies with a single md5
 across all copies.)
 

@@ -17,7 +17,7 @@ Think of it as **Air Traffic Control for your codebase.**
 
 ## Status
 
-**Pre-release.** Battle-tested and hardened inside **pyChisel** — a production multi-tenant AI dev platform — as the reference fleet-mode implementation.
+**Pre-release.** Battle-tested and hardened inside a production multi-tenant AI dev platform, the reference fleet-mode deployment.
 
 | Phase | Status |
 |---|---|
@@ -25,7 +25,7 @@ Think of it as **Air Traffic Control for your codebase.**
 | Reference fleet implementation | ✓ Running in production |
 | CLI (`init` · `audit` · `preflight` · `zones` · `lock`) | ✓ Built — runs from source |
 | **Air Traffic Control** — edit gate + ops gate (Claude Code, Codex, Cursor, Gemini CLI hooks) | ✓ Shipped — `hooks/`, installed by `install.sh` |
-| Dispatch gate + zone locks — all agents (Claude / Codex / Kilo) | ✓ Running in production (pyChisel) |
+| Dispatch gate + zone locks — all agents (Claude / Codex / Kilo) | ✓ Running in production (reference deployment) |
 | Commit-time gating (GitHub Action / pre-commit) | Planned |
 | Provider adapters | Claude / Codex / Kilo contract-governed; ATC hooks for Claude Code, Codex, Cursor, Gemini CLI |
 | `curl \| bash` installer (CLI + ATC hooks) | ✓ `install.sh` |

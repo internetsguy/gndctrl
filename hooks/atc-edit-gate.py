@@ -4,7 +4,7 @@ gndctrl Air Traffic Control — edit gate v2 (PreToolUse: Edit|Write|NotebookEdi
 
 v1 gated one thing: no edit inside a governed project until the governing *.gndctrl
 was Read this session. v2 keeps that and backports the harness-level enforcement
-(pyChisel dispatch gate, chisel-base/backend/gndctrl_gate.py) into the standalone
+(a platform's dispatch gate; see docs/design/harness-level-enforcement.md) into the standalone
 hook, so a plain Claude Code install gets zone-level governance without a dispatch
 harness. Checks run in this order — first deny wins:
 
@@ -14,7 +14,7 @@ harness. Checks run in this order — first deny wins:
                       deny. Our own lock (holder session_id match, or holder pid
                       is an ancestor of this hook) allows. (Spec: one agent per
                       zone.) Byte format mirrors gndctrl/src/gndctrl/lockfile.py
-                      AND chisel-base/backend/gndctrl_gate.py — keep all three in sync.
+                      AND any harness gate that shares the lock file — keep them in sync.
   3. WEIGHT CLASS     zone declares minimum_agent_class AND env GNDCTRL_AGENT_CLASS
                       is set below it → deny. Class is DECLARED, never inferred
                       (harness-level-enforcement design note); unset env = no check.
@@ -53,7 +53,7 @@ import sys, os, json, glob, fnmatch, subprocess, re
 LOCK_FILENAME = ".gndctrl.locks"
 
 # Most-restrictive-wins ranking. Keep in sync with gndctrl/src/gndctrl/models.py
-# and chisel-base/backend/gndctrl_gate.py.
+# and any harness gate that reimplements zone ranking.
 _STABILITY_RANK = {"deprecated": 0, "experimental": 1, "active": 2,
                    "stable": 3, "sensitive": 4, "locked": 5}
 

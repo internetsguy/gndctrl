@@ -2,8 +2,7 @@
 """
 gndctrl Air Traffic Control — session-start context injector (SessionStart).
 
-Backported from the pyChisel platform hook (chisel-base/hooks/gndctrl-session.py)
-and generalized for standalone installs: instead of hardcoded platform roots, it
+Backported from the reference platform's session hook and generalized for standalone installs: instead of hardcoded platform roots, it
 scans from the session's working directory (from hook stdin), walking UP to find
 an enclosing governed project and DOWN (bounded) to find governed subprojects.
 
