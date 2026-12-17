@@ -37,10 +37,11 @@ Degradation ladder (all fail-open):
   - Fail-CLOSED only on deterministic cases: locked zone, live foreign lock,
     declared class below floor, doc not read.
 
-Multi-agent: the same file serves Codex CLI, Cursor and Gemini CLI when installed
-with `--agent codex|cursor|gemini` (install.sh does this per detected runtime). With
-no flag it is the Claude Code hook, unchanged. Codex `apply_patch` edits are checked
-file by file from the patch headers. Outside Claude Code, proof-of-read comes from a
+Multi-agent: the same file serves Codex CLI, Cursor, Gemini CLI, Qwen Code, Hermes
+Agent, goose and OpenCode when installed with `--agent <name>` (install.sh does this
+per detected runtime). With no flag it is the Claude Code hook, unchanged. Patch-style
+edits (Codex apply_patch, Hermes and OpenCode patches) are checked file by file from
+the patch headers. Outside Claude Code, proof-of-read comes from a
 per-session read ledger that this hook writes when the agent reads a *.gndctrl doc
 (read tool, or cat/sed/grep/rg in the shell), because those runtimes don't share
 Claude's transcript format.
@@ -71,11 +72,20 @@ _AGENT_CLASS_RANK = {"ultralight": 0, "light": 1, "medium": 2, "heavy": 3, "supe
 #                         beforeReadFile / beforeShellExecution (top-level fields)
 #   gemini  Gemini CLI    BeforeTool   write_file|replace|read_file|read_many_files|
 #                                      grep_search|run_shell_command
+#   qwen    Qwen Code     PreToolUse   write_file|edit|replace|read_file|read_many_files|
+#                                      grep_search|run_shell_command (Claude-style output)
+#   hermes  Hermes Agent  pre_tool_call  write_file|patch (path/old_string/new_string,
+#                                      or a V4A patch in tool_input.patch)|read_file|terminal
+#   goose   goose         PreToolUse   write|edit (path)|shell; cwd in working_dir
+#   opencode OpenCode     plugin (hooks/opencode/gndctrl-atc.js) calls this hook with
+#                                      tool_name edit|write|patch|apply_patch|read|bash|shell
+# Local models (Ollama, LM Studio, llama.cpp) have no hooks of their own: they are
+# covered through whichever of these agents runs them.
 # Deny output differs per runtime (see deny()). Non-Claude runtimes don't share
 # Claude's transcript format, so proof-of-read comes from a small per-session read
 # ledger (~/.gndctrl/atc-reads/) that these hooks write when they see a read.
 # Keep this block identical in atc-edit-gate.py and atc-ops-gate.py.
-AGENTS = ("claude", "codex", "cursor", "gemini")
+AGENTS = ("claude", "codex", "cursor", "gemini", "qwen", "hermes", "goose", "opencode")
 
 
 def _agent_from_argv():
@@ -100,18 +110,37 @@ _EDIT_TOOLS = {
     "codex": {"apply_patch", "Edit", "Write"},
     "cursor": {"Write", "Edit", "MultiEdit", "StrReplace", "Delete"},
     "gemini": {"write_file", "replace"},
+    "qwen": {"write_file", "edit", "replace"},
+    "hermes": {"write_file", "patch"},
+    "goose": {"write", "edit"},
+    "opencode": {"edit", "write", "patch", "apply_patch", "multiedit"},
 }
 _SHELL_TOOLS = {
     "claude": {"Bash"},
     "codex": {"Bash", "shell", "exec_command"},
     "cursor": {"Shell", "Bash"},
     "gemini": {"run_shell_command"},
+    "qwen": {"run_shell_command"},
+    "hermes": {"terminal"},
+    "goose": {"shell"},
+    "opencode": {"bash", "shell"},
 }
 _READ_TOOLS = {
     "claude": {"Read"},
     "codex": set(),          # Codex reads files through the shell
     "cursor": {"Read", "Grep"},
     "gemini": {"read_file", "read_many_files", "grep_search"},
+    "qwen": {"read_file", "read_many_files", "grep_search"},
+    "hermes": {"read_file"},
+    "goose": set(),          # goose reads files through the shell
+    "opencode": {"read"},
+}
+# Tools whose input can be a multi-file patch ("*** Update File: <path>" headers)
+# instead of a single path: {agent: {tool: (input keys to try...)}}.
+_PATCH_TOOLS = {
+    "codex": {"apply_patch": ("command", "input", "patch")},
+    "hermes": {"patch": ("patch",)},
+    "opencode": {"patch": ("patchText", "patch"), "apply_patch": ("patchText", "patch")},
 }
 _PATH_KEYS = ("file_path", "notebook_path", "path", "target_file", "filePath",
               "absolute_path", "dir_path")
@@ -130,7 +159,8 @@ def normalize(data):
     {kind: edit|shell|read|other, paths: [abs...], command, session_id, transcript, cwd}."""
     ti = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
     roots = data.get("workspace_roots") or []
-    cwd = data.get("cwd") or (roots[0] if isinstance(roots, list) and roots else "") or os.getcwd()
+    cwd = (data.get("cwd") or data.get("working_dir")
+           or (roots[0] if isinstance(roots, list) and roots else "") or os.getcwd())
     session = str(data.get("session_id") or data.get("conversation_id") or "")
     out = {"kind": "other", "paths": [], "command": "", "session_id": session,
            "transcript": data.get("transcript_path") or "", "cwd": cwd}
@@ -148,11 +178,9 @@ def normalize(data):
 
     if tool in _EDIT_TOOLS[AGENT]:
         out["kind"] = "edit"
-        if AGENT == "codex" and tool == "apply_patch":
-            text = ti.get("command") or ti.get("input") or ti.get("patch") or ""
-            if isinstance(text, list):
-                text = "\n".join(str(x) for x in text)
-            out["paths"] = [_abs(a or b, cwd) for a, b in _PATCH_FILE_RE.findall(str(text))]
+        text = patch_text(tool, ti)
+        if text is not None:
+            out["paths"] = [_abs(a or b, cwd) for a, b in _PATCH_FILE_RE.findall(text)]
         else:
             for k in _PATH_KEYS:
                 if isinstance(ti.get(k), str) and ti[k].strip():
@@ -172,6 +200,20 @@ def normalize(data):
         for p in (ti.get("paths") or []) if isinstance(ti.get("paths"), list) else []:
             out["paths"].append(_abs(p, cwd))
     return out
+
+
+def patch_text(tool, ti):
+    """The patch text when this tool call carries a multi-file patch, else None."""
+    keys = _PATCH_TOOLS.get(AGENT, {}).get(tool)
+    if not keys:
+        return None
+    for k in keys:
+        v = ti.get(k)
+        if isinstance(v, list):
+            v = "\n".join(str(x) for x in v)
+        if isinstance(v, str) and v.strip():
+            return v
+    return None
 
 
 def shell_reads(command, cwd, wanted=None):
@@ -247,6 +289,10 @@ _READ_HINT = {
     "codex": "read it with a shell command (e.g. `grep -n ZONE_ID file` then `sed -n 'A,Bp' file`)",
     "cursor": "Read",
     "gemini": "read_file",
+    "qwen": "read_file",
+    "hermes": "read_file",
+    "goose": "read it with a shell command (e.g. `grep -n ZONE_ID file` then `sed -n 'A,Bp' file`)",
+    "opencode": "read",
 }
 
 
@@ -265,7 +311,10 @@ def deny(reason: str):
     if AGENT == "gemini":
         print(json.dumps({"decision": "deny", "reason": reason}))
         sys.exit(0)
-    print(json.dumps({  # claude + codex share this shape
+    if AGENT in ("hermes", "goose"):
+        print(json.dumps({"decision": "block", "reason": reason}))
+        sys.exit(0)
+    print(json.dumps({  # claude, codex, qwen and the opencode plugin share this shape
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
@@ -455,7 +504,7 @@ def _governing_docs(fp):
 # paths or minimum_agent_class) is a high-level change:
 #   claude  → permissionDecision "ask": Claude Code shows the user an OK prompt,
 #             and additionalContext tells the agent what it's about to change.
-#   others  → Codex, Cursor and Gemini CLI have no working "ask" for edits, so the
+#   others  → the other agents have no "ask" a hook can rely on for edits, so the
 #             first attempt is denied with the warning and an instruction to get
 #             the user's OK; the same edit retried in the same session goes
 #             through once. That retry is on the agent's honour, and the hooks
@@ -505,13 +554,13 @@ def _proposed_text(current, ti):
     for e in edits:
         if not isinstance(e, dict):
             return None
-        old = e.get("old_string", e.get("old_str"))
-        new = e.get("new_string", e.get("new_str"))
+        old = e.get("old_string", e.get("old_str", e.get("oldString", e.get("before"))))
+        new = e.get("new_string", e.get("new_str", e.get("newString", e.get("after"))))
         if not isinstance(old, str) or not isinstance(new, str):
             return None
         if old not in text:
             return None
-        text = text.replace(old, new) if e.get("replace_all") else text.replace(old, new, 1)
+        text = text.replace(old, new) if (e.get("replace_all") or e.get("replaceAll")) else text.replace(old, new, 1)
         applied = True
     return text if applied else None
 
@@ -570,10 +619,8 @@ def zone_change_summary(fp, canon):
 
     if tool == "Delete":
         return ["deletes this zone file, which switches zone checks off here"]
-    if AGENT == "codex" and tool == "apply_patch":
-        patch = ti.get("command") or ti.get("input") or ti.get("patch") or ""
-        if isinstance(patch, list):
-            patch = "\n".join(str(x) for x in patch)
+    patch = patch_text(tool, ti)
+    if patch is not None:
         action, lines = _patch_section(patch, fp, canon["cwd"])
         if action == "Delete":
             return ["deletes this zone file, which switches zone checks off here"]

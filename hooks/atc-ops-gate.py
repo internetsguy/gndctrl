@@ -26,8 +26,9 @@ Fail-OPEN on any internal error (never brick the shell because of a hook bug).
 Fail-CLOSED only on the deterministic "this command is a known hazard and you have
 not read its doc this session."
 
-Multi-agent: installed with `--agent codex|cursor|gemini` the same file gates the
-shell tool of Codex CLI (Bash), Cursor (Shell) and Gemini CLI (run_shell_command).
+Multi-agent: installed with `--agent <name>` the same file gates the shell tool of
+Codex CLI (Bash), Cursor (Shell), Gemini CLI and Qwen Code (run_shell_command),
+Hermes Agent (terminal), goose (shell) and OpenCode (bash).
 Outside Claude Code the "doc read this session" proof comes from the shared read
 ledger (see atc-edit-gate.py), which both gates write when the agent reads a doc.
 
@@ -47,11 +48,20 @@ import sys, os, json, re, glob
 #                         beforeReadFile / beforeShellExecution (top-level fields)
 #   gemini  Gemini CLI    BeforeTool   write_file|replace|read_file|read_many_files|
 #                                      grep_search|run_shell_command
+#   qwen    Qwen Code     PreToolUse   write_file|edit|replace|read_file|read_many_files|
+#                                      grep_search|run_shell_command (Claude-style output)
+#   hermes  Hermes Agent  pre_tool_call  write_file|patch (path/old_string/new_string,
+#                                      or a V4A patch in tool_input.patch)|read_file|terminal
+#   goose   goose         PreToolUse   write|edit (path)|shell; cwd in working_dir
+#   opencode OpenCode     plugin (hooks/opencode/gndctrl-atc.js) calls this hook with
+#                                      tool_name edit|write|patch|apply_patch|read|bash|shell
+# Local models (Ollama, LM Studio, llama.cpp) have no hooks of their own: they are
+# covered through whichever of these agents runs them.
 # Deny output differs per runtime (see deny()). Non-Claude runtimes don't share
 # Claude's transcript format, so proof-of-read comes from a small per-session read
 # ledger (~/.gndctrl/atc-reads/) that these hooks write when they see a read.
 # Keep this block identical in atc-edit-gate.py and atc-ops-gate.py.
-AGENTS = ("claude", "codex", "cursor", "gemini")
+AGENTS = ("claude", "codex", "cursor", "gemini", "qwen", "hermes", "goose", "opencode")
 
 
 def _agent_from_argv():
@@ -76,18 +86,37 @@ _EDIT_TOOLS = {
     "codex": {"apply_patch", "Edit", "Write"},
     "cursor": {"Write", "Edit", "MultiEdit", "StrReplace", "Delete"},
     "gemini": {"write_file", "replace"},
+    "qwen": {"write_file", "edit", "replace"},
+    "hermes": {"write_file", "patch"},
+    "goose": {"write", "edit"},
+    "opencode": {"edit", "write", "patch", "apply_patch", "multiedit"},
 }
 _SHELL_TOOLS = {
     "claude": {"Bash"},
     "codex": {"Bash", "shell", "exec_command"},
     "cursor": {"Shell", "Bash"},
     "gemini": {"run_shell_command"},
+    "qwen": {"run_shell_command"},
+    "hermes": {"terminal"},
+    "goose": {"shell"},
+    "opencode": {"bash", "shell"},
 }
 _READ_TOOLS = {
     "claude": {"Read"},
     "codex": set(),          # Codex reads files through the shell
     "cursor": {"Read", "Grep"},
     "gemini": {"read_file", "read_many_files", "grep_search"},
+    "qwen": {"read_file", "read_many_files", "grep_search"},
+    "hermes": {"read_file"},
+    "goose": set(),          # goose reads files through the shell
+    "opencode": {"read"},
+}
+# Tools whose input can be a multi-file patch ("*** Update File: <path>" headers)
+# instead of a single path: {agent: {tool: (input keys to try...)}}.
+_PATCH_TOOLS = {
+    "codex": {"apply_patch": ("command", "input", "patch")},
+    "hermes": {"patch": ("patch",)},
+    "opencode": {"patch": ("patchText", "patch"), "apply_patch": ("patchText", "patch")},
 }
 _PATH_KEYS = ("file_path", "notebook_path", "path", "target_file", "filePath",
               "absolute_path", "dir_path")
@@ -106,7 +135,8 @@ def normalize(data):
     {kind: edit|shell|read|other, paths: [abs...], command, session_id, transcript, cwd}."""
     ti = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
     roots = data.get("workspace_roots") or []
-    cwd = data.get("cwd") or (roots[0] if isinstance(roots, list) and roots else "") or os.getcwd()
+    cwd = (data.get("cwd") or data.get("working_dir")
+           or (roots[0] if isinstance(roots, list) and roots else "") or os.getcwd())
     session = str(data.get("session_id") or data.get("conversation_id") or "")
     out = {"kind": "other", "paths": [], "command": "", "session_id": session,
            "transcript": data.get("transcript_path") or "", "cwd": cwd}
@@ -124,11 +154,9 @@ def normalize(data):
 
     if tool in _EDIT_TOOLS[AGENT]:
         out["kind"] = "edit"
-        if AGENT == "codex" and tool == "apply_patch":
-            text = ti.get("command") or ti.get("input") or ti.get("patch") or ""
-            if isinstance(text, list):
-                text = "\n".join(str(x) for x in text)
-            out["paths"] = [_abs(a or b, cwd) for a, b in _PATCH_FILE_RE.findall(str(text))]
+        text = patch_text(tool, ti)
+        if text is not None:
+            out["paths"] = [_abs(a or b, cwd) for a, b in _PATCH_FILE_RE.findall(text)]
         else:
             for k in _PATH_KEYS:
                 if isinstance(ti.get(k), str) and ti[k].strip():
@@ -148,6 +176,20 @@ def normalize(data):
         for p in (ti.get("paths") or []) if isinstance(ti.get("paths"), list) else []:
             out["paths"].append(_abs(p, cwd))
     return out
+
+
+def patch_text(tool, ti):
+    """The patch text when this tool call carries a multi-file patch, else None."""
+    keys = _PATCH_TOOLS.get(AGENT, {}).get(tool)
+    if not keys:
+        return None
+    for k in keys:
+        v = ti.get(k)
+        if isinstance(v, list):
+            v = "\n".join(str(x) for x in v)
+        if isinstance(v, str) and v.strip():
+            return v
+    return None
 
 
 def shell_reads(command, cwd, wanted=None):
@@ -223,6 +265,10 @@ _READ_HINT = {
     "codex": "read it with a shell command (e.g. `grep -n ZONE_ID file` then `sed -n 'A,Bp' file`)",
     "cursor": "Read",
     "gemini": "read_file",
+    "qwen": "read_file",
+    "hermes": "read_file",
+    "goose": "read it with a shell command (e.g. `grep -n ZONE_ID file` then `sed -n 'A,Bp' file`)",
+    "opencode": "read",
 }
 
 
@@ -241,7 +287,10 @@ def deny(reason: str):
     if AGENT == "gemini":
         print(json.dumps({"decision": "deny", "reason": reason}))
         sys.exit(0)
-    print(json.dumps({  # claude + codex share this shape
+    if AGENT in ("hermes", "goose"):
+        print(json.dumps({"decision": "block", "reason": reason}))
+        sys.exit(0)
+    print(json.dumps({  # claude, codex, qwen and the opencode plugin share this shape
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",

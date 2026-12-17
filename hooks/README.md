@@ -7,7 +7,8 @@ the whole of it. ATC's job is narrow and mechanical: "read the governing documen
 you act" stops being prose nobody follows and becomes a tripwire that self-corrects.
 
 These are pre-tool hooks for [Claude Code](https://claude.com/claude-code), Codex,
-Cursor and Gemini CLI (see [Other agents](#other-agents-codex-cursor-gemini-cli) below).
+Cursor, Gemini CLI, Qwen Code, Hermes Agent, goose and OpenCode, including when those
+agents run local models through Ollama (see [Other agents](#other-agents) below).
 They deny a tool call with a reason; the agent reads the named document, then retries. The user is
 never prompted. There are two deny gates — edits and commands — plus a session-start injector that
 announces governance when a session opens, and an optional channel gate for turns that arrive
@@ -21,8 +22,8 @@ through a Claude Code channel:
 | **Channel gate** | `atc-channel-gate.py` | `PreToolUse` · on a turn from a configured Claude Code channel, denies listed commands, locked-zone scripts and protected-path edits; nothing clears it. Inert without a policy file |
 
 `install.sh` installs and wires all of these automatically, for Claude Code and (except
-the channel gate, which reads Claude Code's own channel events) for any of Codex, Cursor
-or Gemini CLI it finds installed. The sections below document
+the channel gate, which reads Claude Code's own channel events) for any of the other
+agents below that it finds installed. The sections below document
 what each does and how to configure it; you only touch this by hand if you want to
 customize.
 
@@ -60,7 +61,7 @@ because it changes what every agent may edit:
 - **Claude Code:** the hook answers `ask`. You get an OK prompt that lists the exact
   changes (for example `VAULT stability locked → active`), and the agent is told at the
   same moment that it's about to make a governance change and must not work around a no.
-- **Codex, Cursor, Gemini CLI:** none of them supports `ask` for edits yet, so the first
+- **Every other agent:** none of them has an `ask` a hook can rely on for edits, so the first
   attempt is denied with the same warning and an instruction to get your OK. The same
   edit retried in the same session then goes through once; a different change warns
   again. That retry is on the agent's honour. Cursor shows you the warning's first line.
@@ -287,7 +288,7 @@ If you'd rather wire it yourself:
 
 ---
 
-## Other agents: Codex, Cursor, Gemini CLI
+## Other agents
 
 The same three files run under each agent's hook system. Pass `--agent <name>` (or set
 `GNDCTRL_AGENT`); without it they behave exactly as the Claude Code hooks always have.
@@ -298,6 +299,10 @@ Each file reads that agent's input shape and answers in that agent's deny format
 | **Codex** | `~/.codex/hooks.json` | `PreToolUse` edit gate `^(apply_patch\|Edit\|Write\|Bash\|shell\|exec_command)$`, ops gate `^(Bash\|shell\|exec_command)$`; `SessionStart` | `hookSpecificOutput.permissionDecision: "deny"` |
 | **Cursor** | `~/.cursor/hooks.json` (`version: 1`) | `preToolUse` edit gate `Write\|Edit\|MultiEdit\|StrReplace\|Delete\|Read\|Grep\|Shell`, ops gate `Shell`; `beforeReadFile` edit gate; `sessionStart` | `permission: "deny"` + `agent_message`, exit 2 |
 | **Gemini CLI** | `~/.gemini/settings.json` (`hooks`) | `BeforeTool` edit gate `write_file\|replace\|read_file\|read_many_files\|grep_search\|run_shell_command`, ops gate `run_shell_command`; `SessionStart` | `{"decision": "deny", "reason": …}` |
+| **Qwen Code** | `~/.qwen/settings.json` (`hooks`) | `PreToolUse` edit gate `write_file\|edit\|replace\|read_file\|read_many_files\|grep_search\|run_shell_command`, ops gate `run_shell_command`; `SessionStart` | `hookSpecificOutput.permissionDecision: "deny"` |
+| **Hermes Agent** | `~/.hermes/config.yaml` (`hooks:` → `pre_tool_call`) | edit gate `write_file\|patch\|read_file\|terminal`, ops gate `terminal` | `{"decision": "block", "reason": …}` |
+| **goose** | `~/.agents/plugins/gndctrl-atc/hooks/hooks.json` (a user plugin) | `PreToolUse` edit gate `^(write\|edit\|shell)$`, ops gate `^shell$` | `{"decision": "block", "reason": …}` |
+| **OpenCode** | `~/.config/opencode/plugins/gndctrl-atc.js` ([`opencode/gndctrl-atc.js`](opencode/gndctrl-atc.js)) | `tool.execute.before` runs both gates with `--agent opencode` | the plugin throws the deny reason |
 
 Commands look like `python3 "/home/you/.claude/hooks/atc-edit-gate.py" --agent codex`.
 
@@ -310,19 +315,37 @@ of one (`cat`, `sed -n`, `head`, `grep`, `rg`, …), which is how Codex reads. A
 command that *writes* to the doc (`>`/`>>`) doesn't count, and reading `.gndctrl.locks`
 doesn't count. Sessions don't share reads.
 
-**Codex** edits through `apply_patch`; every file named in the patch
+**Patches.** Codex edits through `apply_patch`, and Hermes (`patch` with a V4A patch) and
+OpenCode (`patch`/`apply_patch`) can too; every file named in the patch
 (`*** Add/Update/Delete File:`, `*** Move to:`) is checked, and the first deny wins.
+
+**Local models (Ollama, LM Studio, llama.cpp).** A model server has no tool calls and
+no hooks of its own, so there is nothing to gate there. The agent running the model is
+what edits files and runs commands, and that's where these hooks sit. `ollama launch`
+starts Claude Code, Codex, OpenCode or Hermes Agent against a local model, and each of
+those is covered above. Agents with no pre-tool hook at all (Aider, for one) can't be
+gated this way.
 
 **Trust steps.** Codex skips new or changed hooks until you trust them: open Codex and run
 `/hooks`. Gemini CLI fingerprints hooks and lists them under `/hooks`; enable them there if
-it asks. Cursor picks up `~/.cursor/hooks.json` on its next start.
+it asks. Cursor picks up `~/.cursor/hooks.json` on its next start. Qwen Code asks you to
+approve project-level hooks; the user-level ones `install.sh` writes run as they are.
+Hermes asks once before it runs each new shell hook: approve both, or start it with
+`--accept-hooks`. If your `~/.hermes/config.yaml` already has a `hooks:` section,
+`install.sh` leaves the file alone and prints the lines to add. goose loads user plugins
+from `~/.agents/plugins/` on start. OpenCode loads `~/.config/opencode/plugins/` on start.
 
 **Limits, stated plainly.**
 - These adapters are tested against each agent's documented hook payloads, not yet in
   live sessions of each agent.
 - Codex's own docs call hooks "a useful guardrail, not a complete enforcement boundary".
 - Cursor doesn't fully document the `tool_input` fields for every tool, so the edit gate
-  accepts several common path keys (`file_path`, `path`, `target_file`, …).
+  accepts several common path keys (`file_path`, `path`, `target_file`, `filePath`, …).
+- The session-start announcement isn't wired for Hermes, goose or OpenCode: goose's
+  `SessionStart` can't add context, and Hermes and OpenCode would need it on every turn.
+  The edit gate's deny message names the doc to read, so the gates still work.
+- OpenCode's next major version is reworking its plugin API; the plugin targets the
+  current documented `tool.execute.before` hook.
 - As with Claude Code, a file written through the shell isn't seen by the edit gate.
 - The read ledger is a local file; like the environment switches, an agent that sets out
   to cheat can edit it.

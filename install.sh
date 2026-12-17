@@ -96,6 +96,7 @@ fetch "hooks/atc-ops-gate.py"       "${HOOK_DIR}/atc-ops-gate.py"
 fetch "hooks/atc-session-start.py"  "${HOOK_DIR}/atc-session-start.py"
 fetch "hooks/atc-channel-gate.py"   "${HOOK_DIR}/atc-channel-gate.py"
 fetch "hooks/atc-channel-policy.sample.json" "${HOOK_DIR}/atc-channel-policy.sample.json"
+fetch "hooks/opencode/gndctrl-atc.js" "${HOOK_DIR}/gndctrl-atc.js"
 chmod +x "${HOOK_DIR}/atc-edit-gate.py" "${HOOK_DIR}/atc-ops-gate.py" "${HOOK_DIR}/atc-session-start.py" "${HOOK_DIR}/atc-channel-gate.py"
 dim "  Hooks → ${HOOK_DIR}/atc-{edit,ops,channel}-gate.py + atc-session-start.py ✓"
 
@@ -184,7 +185,8 @@ else:
     print("  settings.json already wires the ATC gates — left unchanged")
 PY
 
-# ── Other coding agents: Codex, Cursor, Gemini CLI ────────────────────────────
+# ── Other coding agents: Codex, Cursor, Gemini CLI, Qwen Code, Hermes Agent, ──
+#    goose, OpenCode. Local models (Ollama etc.) are covered through these.
 # The same three hook files speak each agent's hook format when run with
 # --agent <name>. Wire them only for agents that are installed (their config
 # directory exists). Idempotent, backs up each file first, and never rewrites a
@@ -307,13 +309,99 @@ if os.path.isdir(cursor_dir):
             print(f"  Wired cursor: {', '.join(added)} → {path}")
         else:
             print(f"  cursor: ATC hooks already wired in {path} — left unchanged")
+
+# Qwen Code — ~/.qwen/settings.json, Claude-style "hooks" object.
+qwen_dir = os.path.join(home, ".qwen")
+if os.path.isdir(qwen_dir):
+    wire_nested(
+        os.path.join(qwen_dir, "settings.json"), "hooks",
+        [("PreToolUse", "write_file|edit|replace|read_file|read_many_files|grep_search|run_shell_command", EDIT),
+         ("PreToolUse", "run_shell_command", OPS),
+         ("SessionStart", None, SESS)],
+        "qwen", "see hooks/README.md → Qwen Code")
+
+# Hermes Agent — shell hooks under "hooks:" in ~/.hermes/config.yaml (or $HERMES_HOME).
+# Appended as text so comments and layout in the user's YAML are kept. If the file
+# already has its own hooks: section, print the lines to add instead.
+hermes_dir = os.environ.get("HERMES_HOME") or os.path.join(home, ".hermes")
+if os.path.isdir(hermes_dir):
+    path = os.path.join(hermes_dir, "config.yaml")
+    block = (
+        "hooks:\n"
+        "  pre_tool_call:\n"
+        f"    - command: '{cmd(EDIT, 'hermes')}'\n"
+        "      matcher: \"write_file|patch|read_file|terminal\"\n"
+        "      timeout: 15\n"
+        f"    - command: '{cmd(OPS, 'hermes')}'\n"
+        "      matcher: \"terminal\"\n"
+        "      timeout: 15\n")
+    try:
+        text = open(path).read() if os.path.exists(path) else ""
+    except Exception:
+        text = None
+    if text is None:
+        print(f"  ! {path} couldn't be read — left untouched. Add by hand: see hooks/README.md → Hermes Agent")
+    elif os.path.basename(EDIT) in text:
+        print(f"  hermes: ATC hooks already wired in {path} — left unchanged")
+    elif any(l.startswith("hooks:") for l in text.splitlines()):
+        print(f"  ! {path} already has a hooks: section — left untouched. Add these under it:")
+        print("    " + "\n    ".join(block.splitlines()[1:]))
+    else:
+        if os.path.exists(path):
+            shutil.copy2(path, path + ".bak")
+        with open(path, "a") as f:
+            f.write(("\n" if text and not text.endswith("\n") else "")
+                    + "\n# gndctrl Air Traffic Control (added by gndctrl install.sh)\n" + block)
+        print(f"  Wired hermes: pre_tool_call:atc-edit-gate.py, pre_tool_call:atc-ops-gate.py → {path}")
+        print("    Hermes asks once before it runs a new shell hook: approve both, or start it with --accept-hooks.")
+
+# goose — a user plugin in ~/.agents/plugins/gndctrl-atc/ (hooks/hooks.json).
+if os.path.isdir(os.path.join(home, ".config", "goose")):
+    pdir = os.path.join(home, ".agents", "plugins", "gndctrl-atc")
+    hooks_json = os.path.join(pdir, "hooks", "hooks.json")
+    if os.path.exists(hooks_json):
+        print(f"  goose: ATC plugin already at {pdir} — left unchanged")
+    else:
+        os.makedirs(os.path.dirname(hooks_json), exist_ok=True)
+        with open(os.path.join(pdir, "plugin.json"), "w") as f:
+            json.dump({"name": "gndctrl-atc", "version": "1.0.0",
+                       "description": "gndctrl Air Traffic Control: zone and hazard gates"}, f, indent=2)
+            f.write("\n")
+        with open(hooks_json, "w") as f:
+            json.dump({"hooks": {"PreToolUse": [
+                {"matcher": "^(write|edit|shell)$",
+                 "hooks": [{"type": "command", "command": cmd(EDIT, "goose")}]},
+                {"matcher": "^shell$",
+                 "hooks": [{"type": "command", "command": cmd(OPS, "goose")}]},
+            ]}}, f, indent=2)
+            f.write("\n")
+        print(f"  Wired goose: PreToolUse:atc-edit-gate.py, PreToolUse:atc-ops-gate.py → {pdir}")
+
+# OpenCode — an in-process plugin in ~/.config/opencode/plugins/ that calls the hooks.
+oc_dir = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config"), "opencode")
+src_js = os.path.join(H, "gndctrl-atc.js")
+if os.path.isdir(oc_dir) and os.path.exists(src_js):
+    dest = os.path.join(oc_dir, "plugins", "gndctrl-atc.js")
+    with open(src_js) as f:
+        js = f.read().replace("__GNDCTRL_HOOK_DIR__", H.replace("\\", "/"))
+    old = open(dest).read() if os.path.exists(dest) else None
+    if old == js:
+        print(f"  opencode: ATC plugin already at {dest} — left unchanged")
+    else:
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        if old is not None:
+            shutil.copy2(dest, dest + ".bak")
+        with open(dest, "w") as f:
+            f.write(js)
+        print(f"  Wired opencode: tool.execute.before → {dest}")
 PY
 
 echo ""
 green "  ✓ gndctrl + Air Traffic Control installed"
 echo ""
-echo "  Enforcement is now live in new Claude Code sessions (and Codex, Cursor and"
-echo "  Gemini CLI sessions, if they were found above):"
+echo "  Enforcement is now live in new Claude Code sessions, and in any other agent"
+echo "  wired above (Codex, Cursor, Gemini CLI, Qwen Code, Hermes Agent, goose,"
+echo "  OpenCode), including when they run local models through Ollama:"
 echo "    • edit gate — zone-aware: locked zones deny always, zone locks respected,"
 echo "                  class floors enforced (GNDCTRL_AGENT_CLASS), doc-read required"
 echo "    • ops gate  — blocks a hazardous command until its governing doc is read"

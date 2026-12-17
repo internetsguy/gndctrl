@@ -78,7 +78,11 @@ class HookCase(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertEqual(out["decision"], "deny")
             self.assertTrue(out["reason"])
-        else:  # claude, codex
+        elif agent in ("hermes", "goose"):
+            self.assertEqual(rc, 0)
+            self.assertEqual(out["decision"], "block")
+            self.assertTrue(out["reason"])
+        else:  # claude, codex, qwen, opencode
             self.assertEqual(rc, 0)
             self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
 
@@ -109,6 +113,30 @@ def cursor_tool(cwd, tool, tool_input):
 def gemini_tool(cwd, tool, tool_input):
     return {"session_id": "gem-1", "cwd": cwd, "hook_event_name": "BeforeTool",
             "tool_name": tool, "tool_input": tool_input}
+
+
+def qwen_tool(cwd, tool, tool_input):
+    return {"session_id": "qw-1", "cwd": cwd, "hook_event_name": "PreToolUse",
+            "transcript_path": "", "tool_name": tool, "tool_input": tool_input,
+            "tool_use_id": "t1"}
+
+
+def hermes_tool(cwd, tool, args):
+    # Hermes shell-hook stdin: agent/shell_hooks.py _payload_fields
+    return {"hook_event_name": "pre_tool_call", "tool_name": tool, "tool_input": args,
+            "session_id": "her-1", "cwd": cwd, "extra": {}}
+
+
+def goose_tool(cwd, tool, tool_input):
+    return {"event": "PreToolUse", "session_id": "goo-1", "tool_name": tool,
+            "tool_input": tool_input, "working_dir": cwd, "matcher_context": tool,
+            "tool_call_id": "c1"}
+
+
+def opencode_tool(cwd, tool, args):
+    # what hooks/opencode/gndctrl-atc.js sends
+    return {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": args,
+            "session_id": "ses_1", "cwd": cwd}
 
 
 class EditGateTests(HookCase):
@@ -184,6 +212,57 @@ class EditGateTests(HookCase):
         self.assertAllowed(*self.run_hook(EDIT, gemini_tool(self.proj, "read_file", {"file_path": self.doc}), "gemini"))
         self.assertAllowed(*self.run_hook(EDIT, e, "gemini"))
 
+    # Qwen Code ------------------------------------------------------------------
+    def test_qwen_edit_denied_until_read_file(self):
+        e = qwen_tool(self.proj, "edit", {"file_path": os.path.join(self.proj, "src/a.py"),
+                                          "old_string": "a", "new_string": "b"})
+        self.assertDenied("qwen", *self.run_hook(EDIT, e, "qwen"))
+        self.assertAllowed(*self.run_hook(EDIT, qwen_tool(self.proj, "read_file",
+                                                          {"file_path": self.doc}), "qwen"))
+        self.assertAllowed(*self.run_hook(EDIT, e, "qwen"))
+
+    # Hermes Agent ---------------------------------------------------------------
+    def test_hermes_write_denied_until_read(self):
+        e = hermes_tool(self.proj, "write_file", {"path": "src/a.py", "content": "x"})
+        self.assertDenied("hermes", *self.run_hook(EDIT, e, "hermes"))
+        self.assertAllowed(*self.run_hook(EDIT, hermes_tool(self.proj, "read_file",
+                                                            {"path": "proj.gndctrl"}), "hermes"))
+        self.assertAllowed(*self.run_hook(EDIT, e, "hermes"))
+
+    def test_hermes_v4a_patch_hits_locked_zone(self):
+        patch = ("*** Begin Patch\n*** Update File: src/a.py\n@@\n-a\n+b\n"
+                 "*** Update File: secrets/k.txt\n@@\n-a\n+b\n*** End Patch\n")
+        self.run_hook(EDIT, hermes_tool(self.proj, "terminal", {"command": "cat proj.gndctrl"}), "hermes")
+        rc, out = self.run_hook(EDIT, hermes_tool(self.proj, "patch", {"patch": patch}), "hermes")
+        self.assertDenied("hermes", rc, out)
+        self.assertIn("VAULT", out["reason"])
+
+    def test_hermes_path_patch_uses_path(self):
+        e = hermes_tool(self.proj, "patch", {"path": "secrets/k.txt", "old_string": "a", "new_string": "b"})
+        rc, out = self.run_hook(EDIT, e, "hermes")
+        self.assertIn("locked", out["reason"])
+
+    # goose ----------------------------------------------------------------------
+    def test_goose_edit_denied_until_doc_read_via_shell(self):
+        e = goose_tool(self.proj, "edit", {"path": "src/a.py", "before": "a", "after": "b"})
+        self.assertDenied("goose", *self.run_hook(EDIT, e, "goose"))
+        self.assertAllowed(*self.run_hook(EDIT, goose_tool(self.proj, "shell",
+                                                           {"command": "grep -n CORE proj.gndctrl"}), "goose"))
+        self.assertAllowed(*self.run_hook(EDIT, e, "goose"))
+
+    # OpenCode -------------------------------------------------------------------
+    def test_opencode_edit_with_either_path_key(self):
+        for args in ({"filePath": os.path.join(self.proj, "src/a.py"), "oldString": "a", "newString": "b"},
+                     {"path": "src/a.py", "oldString": "a", "newString": "b"}):
+            self.assertDenied("opencode", *self.run_hook(EDIT, opencode_tool(self.proj, "edit", args), "opencode"))
+        self.assertAllowed(*self.run_hook(EDIT, opencode_tool(self.proj, "read", {"filePath": self.doc}), "opencode"))
+        self.assertAllowed(*self.run_hook(EDIT, opencode_tool(self.proj, "edit", args), "opencode"))
+
+    def test_opencode_patch_text(self):
+        patch = "*** Begin Patch\n*** Add File: secrets/new.txt\n+x\n*** End Patch"
+        rc, out = self.run_hook(EDIT, opencode_tool(self.proj, "apply_patch", {"patchText": patch}), "opencode")
+        self.assertIn("locked", out["hookSpecificOutput"]["permissionDecisionReason"])
+
     def test_editing_the_doc_itself_is_allowed(self):
         e = gemini_tool(self.proj, "write_file", {"file_path": self.doc, "content": DOC})
         self.assertAllowed(*self.run_hook(EDIT, e, "gemini"))
@@ -212,6 +291,16 @@ class OpsGateTests(HookCase):
                                                "working_directory": self.proj})
         self.assertDenied("cursor", *self.run_hook(OPS, cmd, "cursor"))
 
+    def test_local_agent_shell_tools(self):
+        cases = [("qwen", qwen_tool, "run_shell_command"), ("hermes", hermes_tool, "terminal"),
+                 ("goose", goose_tool, "shell"), ("opencode", opencode_tool, "bash")]
+        for agent, build, tool in cases:
+            with self.subTest(agent=agent):
+                cmd = build(self.proj, tool, {"command": "systemctl restart core"})
+                self.assertDenied(agent, *self.run_hook(OPS, cmd, agent))
+                self.run_hook(OPS, build(self.proj, tool, {"command": "sed -n 1,5p proj.gndctrl"}), agent)
+                self.assertAllowed(*self.run_hook(OPS, cmd, agent))
+
     def test_harmless_command_allowed(self):
         self.assertAllowed(*self.run_hook(OPS, codex_bash(self.proj, "ls -la"), "codex"))
 
@@ -223,7 +312,7 @@ class SessionStartTests(HookCase):
         self.assertIn("proj.gndctrl", out["additional_context"])
 
     def test_codex_and_gemini_shape(self):
-        for agent in ("codex", "gemini"):
+        for agent in ("codex", "gemini", "qwen"):
             rc, out = self.run_hook(SESSION, {"cwd": self.proj}, agent)
             self.assertIn("proj.gndctrl", out["hookSpecificOutput"]["additionalContext"])
 
@@ -339,6 +428,42 @@ class InstallerWiringTests(unittest.TestCase):
         gemini = json.loads(self.read(".gemini", "settings.json"))
         self.assertEqual(gemini["theme"], "dark")
         self.assertEqual(len(gemini["hooks"]["BeforeTool"]), 2)
+
+    def test_wires_local_model_agents(self):
+        for d in (".qwen", ".hermes", os.path.join(".config", "goose"), os.path.join(".config", "opencode")):
+            os.makedirs(os.path.join(self.home, d))
+        with open(os.path.join(self.home, ".hermes", "config.yaml"), "w") as f:
+            f.write("model:\n  provider: ollama  # local\n")
+        hook_dir = os.path.join(self.home, ".claude", "hooks")
+        os.makedirs(hook_dir)
+        shutil.copy(os.path.join(ROOT, "hooks", "opencode", "gndctrl-atc.js"), hook_dir)
+        self.run_block()
+        self.run_block()
+        qwen = json.loads(self.read(".qwen", "settings.json"))
+        self.assertEqual(len(qwen["hooks"]["PreToolUse"]), 2)
+        self.assertIn("--agent qwen", json.dumps(qwen))
+        hermes = self.read(".hermes", "config.yaml")
+        self.assertTrue(hermes.startswith("model:\n  provider: ollama  # local\n"))
+        self.assertEqual(hermes.count("atc-edit-gate.py"), 1)
+        self.assertIn("--agent hermes", hermes)
+        if HAVE_YAML:
+            import yaml
+            cfg = yaml.safe_load(hermes)
+            self.assertEqual(len(cfg["hooks"]["pre_tool_call"]), 2)
+            self.assertEqual(cfg["model"]["provider"], "ollama")
+        goose = json.loads(self.read(".agents", "plugins", "gndctrl-atc", "hooks", "hooks.json"))
+        self.assertIn("--agent goose", json.dumps(goose))
+        js = self.read(".config", "opencode", "plugins", "gndctrl-atc.js")
+        self.assertIn(hook_dir, js)
+        self.assertNotIn('"__GNDCTRL_HOOK_DIR__"', js)
+
+    def test_hermes_with_own_hooks_section_is_left_alone(self):
+        os.makedirs(os.path.join(self.home, ".hermes"))
+        body = "hooks:\n  on_session_start:\n    - command: echo hi\n"
+        with open(os.path.join(self.home, ".hermes", "config.yaml"), "w") as f:
+            f.write(body)
+        self.run_block()
+        self.assertEqual(self.read(".hermes", "config.yaml"), body)
 
     def test_skips_missing_agents_and_unparseable_files(self):
         os.makedirs(os.path.join(self.home, ".cursor"))
