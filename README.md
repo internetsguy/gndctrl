@@ -24,7 +24,7 @@ Think of it as **Air Traffic Control for your codebase.**
 | Spec v0.1.0 | ✓ Complete |
 | Reference fleet implementation | ✓ Running in production |
 | CLI (`init` · `audit` · `preflight` · `zones` · `lock`) | ✓ Built — runs from source |
-| **Air Traffic Control** — edit gate + ops gate (Claude Code, Codex, Cursor, Gemini CLI, Qwen Code, Hermes Agent, goose, OpenCode) | ✓ Shipped — `hooks/`, installed by `install.sh` |
+| **Air Traffic Control** — edit gate + ops gate + session-start injector (Claude Code, Codex, Cursor, Gemini CLI, Qwen Code, Hermes Agent, goose, OpenCode) | ✓ Shipped — `hooks/`, installed by `install.sh` |
 | Dispatch gate + zone locks — all agents (Claude / Codex / Kilo) | ✓ Running in production (reference deployment) |
 | Commit-time gating (GitHub Action / pre-commit) | Planned |
 | Provider adapters | Claude / Codex / Kilo contract-governed; ATC hooks for Claude Code, Codex, Cursor, Gemini CLI, Qwen Code, Hermes Agent, goose, OpenCode |
@@ -88,25 +88,32 @@ In both modes, runtime zone-lock state lives in a machine-managed `.gndctrl.lock
 ## Air Traffic Control — mechanical enforcement
 
 Zone markers are only advice until something *makes* an agent read them. **Air Traffic
-Control (ATC)** is that something: two pre-tool hooks (in [`hooks/`](hooks/)) for
+Control (ATC)** is that something: two pre-tool deny-gates (in [`hooks/`](hooks/)) for
 [Claude Code](https://claude.com/claude-code), Codex, Cursor, Gemini CLI, Qwen Code, Hermes Agent, goose and
-OpenCode that deny a tool call until the governing `.gndctrl` has actually been read in the
-current session. Local models (Ollama and the like) are covered through the agent that runs
-them. The agent reads the zone, then
-retries — the user is never prompted. This is what turns "read the governing document
-before you act" from prose nobody follows into a tripwire that self-corrects.
+OpenCode that block a tool call until the governing `.gndctrl` has actually been read in the
+current session, plus a session-start injector that briefs the agent on which projects are
+governed the moment a session opens. Local models (Ollama and the like) are covered through
+the agent that runs them. The agent reads the zone, then retries — the user is never prompted.
+This is what turns "read the governing document before you act" from prose nobody follows
+into a tripwire that self-corrects.
 
 | Gate | Hook | Denies until the governing doc is read, for… |
 |---|---|---|
 | **Edit gate** | [`hooks/atc-edit-gate.py`](hooks/atc-edit-gate.py) | any `Edit`/`Write`/`NotebookEdit` to a file inside a gndctrl-governed project |
 | **Ops gate** | [`hooks/atc-ops-gate.py`](hooks/atc-ops-gate.py) | any `Bash` command matching a governed **ops hazard** (a service restart, DNS reload, destructive recreate) |
 
+A third hook, [`hooks/atc-session-start.py`](hooks/atc-session-start.py), runs at
+**session start** — it never denies anything. It announces which projects are governed and
+restates the read-first rule as the session opens, so the agent starts out knowing the map
+instead of discovering it only when the edit gate first denies an edit. It isn't wired for
+Hermes Agent, goose or OpenCode, which have no session-start event that can add context.
+
 The edit gate is **zero-config** — it reads the `*.gndctrl` files already in your repos.
 The ops gate is **data-driven** — you list your platform's dangerous commands in
-`~/.claude/atc-ops-hazards.json` and never touch the hook. Both **fail open** on any
+`~/.claude/atc-ops-hazards.json` and never touch the hook. Both deny-gates **fail open** on any
 internal error (a hook bug must never brick your session) and **fail closed** only on the
 deterministic "you didn't read it" case. Per-command escape hatches: `ATC_EDIT_GATE_OFF=1`,
-`ATC_OPS_GATE_OFF=1`. Full details in **[hooks/README.md](hooks/README.md)**.
+`ATC_OPS_GATE_OFF=1`, `ATC_SESSION_START_OFF=1`. Full details in **[hooks/README.md](hooks/README.md)**.
 
 ---
 
