@@ -17,7 +17,7 @@ output-heavy turns).
 
 Deterministic, lexical, no LLM required. An optional LLM-assist can come later behind a flag.
 
-**Who invokes this:** on pChisel, only the agent, the PreToolUse hook, or the platform — the
+**Who invokes this:** on a hosted platform, only the agent, the PreToolUse hook, or the platform — the
 end user never sees a terminal or a raw brief. Everything user-facing is the agent narrating
 `user_summary` (below) in chat, or the dashboard rendering the JSON. The `--format text`
 rendering exists solely for the standalone/developer audience.
@@ -152,7 +152,7 @@ clearance confirmation.
 no gndctrl jargon, no class names. Template rules: name the affected area in everyday terms
 (derived from the zone `brief`), state the care level ("needs extra care" for sensitive,
 "can't be changed without your approval" for locked), and state the outcome ("cleared to
-proceed" / "I need your approval first" / "this needs a more capable agent"). On pChisel,
+proceed" / "I need your approval first" / "this needs a more capable agent"). On a hosted platform,
 this is the string the agent speaks in chat.
 
 `token_estimate` is chars/4 over the pointed-to content; it's the number that feeds the
