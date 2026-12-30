@@ -17,17 +17,17 @@ Think of it as **Air Traffic Control for your codebase.**
 
 ## Status
 
-**Pre-release.** Battle-tested and hardened inside **pyChisel** — a production multi-tenant AI dev platform — as the reference fleet-mode implementation.
+**Pre-release.** Battle-tested and hardened inside a production multi-tenant AI dev platform, the reference fleet-mode deployment.
 
 | Phase | Status |
 |---|---|
 | Spec v0.1.0 | ✓ Complete |
 | Reference fleet implementation | ✓ Running in production |
 | CLI (`init` · `audit` · `preflight` · `zones` · `lock`) | ✓ Built — runs from source |
-| **Air Traffic Control** — edit gate + ops gate + session-start injector (Claude Code hooks) | ✓ Shipped — `hooks/`, installed by `install.sh` |
-| Dispatch gate + zone locks — all agents (Claude / Codex / Kilo) | ✓ Running in production (pyChisel) |
+| **Air Traffic Control** — edit gate + ops gate + session-start injector (Claude Code, Codex, Cursor, Gemini CLI, Qwen Code, Hermes Agent, goose, OpenCode) | ✓ Shipped — `hooks/`, installed by `install.sh` |
+| Dispatch gate + zone locks — all agents (Claude / Codex / Kilo) | ✓ Running in production (reference deployment) |
 | Commit-time gating (GitHub Action / pre-commit) | Planned |
-| Provider adapters | Claude / Codex / Kilo contract-governed; ATC hooks are Claude-only |
+| Provider adapters | Claude / Codex / Kilo contract-governed; ATC hooks for Claude Code, Codex, Cursor, Gemini CLI, Qwen Code, Hermes Agent, goose, OpenCode |
 | `curl \| bash` installer (CLI + ATC hooks) | ✓ `install.sh` |
 | Published packages (PyPI / npm) + `gndctrl.dev` vanity URL | Planned |
 | Hosted platform (gndctrl.dev) | Planned |
@@ -88,13 +88,14 @@ In both modes, runtime zone-lock state lives in a machine-managed `.gndctrl.lock
 ## Air Traffic Control — mechanical enforcement
 
 Zone markers are only advice until something *makes* an agent read them. **Air Traffic
-Control (ATC)** is that something: two [Claude Code](https://claude.com/claude-code)
-`PreToolUse` deny-gates (in [`hooks/`](hooks/)) that block a tool call until the governing
-`.gndctrl` has actually been read in the current session, plus a `SessionStart` injector
-that briefs the agent on which projects are governed the moment a session opens. The agent
-reads the zone, then retries — the user is never prompted. This is what turns "read the
-governing document before you act" from prose nobody follows into a tripwire that
-self-corrects.
+Control (ATC)** is that something: two pre-tool deny-gates (in [`hooks/`](hooks/)) for
+[Claude Code](https://claude.com/claude-code), Codex, Cursor, Gemini CLI, Qwen Code, Hermes Agent, goose and
+OpenCode that block a tool call until the governing `.gndctrl` has actually been read in the
+current session, plus a session-start injector that briefs the agent on which projects are
+governed the moment a session opens. Local models (Ollama and the like) are covered through
+the agent that runs them. The agent reads the zone, then retries — the user is never prompted.
+This is what turns "read the governing document before you act" from prose nobody follows
+into a tripwire that self-corrects.
 
 | Gate | Hook | Denies until the governing doc is read, for… |
 |---|---|---|
@@ -104,7 +105,8 @@ self-corrects.
 A third hook, [`hooks/atc-session-start.py`](hooks/atc-session-start.py), runs at
 **session start** — it never denies anything. It announces which projects are governed and
 restates the read-first rule as the session opens, so the agent starts out knowing the map
-instead of discovering it only when the edit gate first denies an edit.
+instead of discovering it only when the edit gate first denies an edit. It isn't wired for
+Hermes Agent, goose or OpenCode, which have no session-start event that can add context.
 
 The edit gate is **zero-config** — it reads the `*.gndctrl` files already in your repos.
 The ops gate is **data-driven** — you list your platform's dangerous commands in
@@ -128,7 +130,7 @@ Or from a clone:
 
 ```bash
 pip install -e .          # from the repo root — the CLI
-./install.sh              # CLI + Air Traffic Control hooks
+./install.sh              # CLI + Air Traffic Control hooks, from this checkout
 ```
 
 Then, in any project:

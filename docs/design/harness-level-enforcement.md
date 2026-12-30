@@ -16,7 +16,7 @@ If most of your users start on a provider *without* a hard gate, the most-used a
 
 If your platform runs agents through a **single dispatch handler** — one place that spawns the
 provider CLI for a turn, in the project workspace — that handler is the one place to gate *all*
-agents identically, without touching any agent's own config. (This is exactly what the pChisel
+agents identically, without touching any agent's own config. (This is exactly what the
 reference deployment does: every provider path funnels through one chat handler, so gating there
 governs Codex, Kilo, and Claude in one stroke.)
 

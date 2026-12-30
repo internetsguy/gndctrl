@@ -7,7 +7,7 @@
 # Served at (example): GET https://<your-platform-host>/api/fleet/master
 
 meta:
-  platform: pChisel
+  platform: example-platform
   gndctrl_version: "0.1.0"
 
 # ── Stability Tiers ───────────────────────────────────────────────────────────

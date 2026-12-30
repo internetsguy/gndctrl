@@ -2,8 +2,7 @@
 """
 gndctrl Air Traffic Control — session-start context injector (SessionStart).
 
-Backported from the pyChisel platform hook (chisel-base/hooks/gndctrl-session.py)
-and generalized for standalone installs: instead of hardcoded platform roots, it
+Backported from the reference platform's session hook and generalized for standalone installs: instead of hardcoded platform roots, it
 scans from the session's working directory (from hook stdin), walking UP to find
 an enclosing governed project and DOWN (bounded) to find governed subprojects.
 
@@ -12,6 +11,10 @@ the edit gate denies its first edit. With it, every session opens knowing which
 projects are governed and what the pre-flight rule is — the tripwire becomes the
 backstop instead of the introduction.
 
+Multi-agent: `--agent codex|gemini` emits the same hookSpecificOutput shape (both
+runtimes accept SessionStart additionalContext); `--agent cursor` emits Cursor's
+sessionStart shape ({"additional_context": ...}) and takes cwd from workspace_roots.
+
 Pure stdlib, fail-open: any error emits no context and exits 0.
 Disable: remove the SessionStart entry from ~/.claude/settings.json, or set
 env ATC_SESSION_START_OFF=1.
@@ -19,6 +22,19 @@ env ATC_SESSION_START_OFF=1.
 import sys, os, json
 
 MAXDEPTH = 3
+
+
+def _agent_from_argv():
+    argv = sys.argv[1:]
+    for i, a in enumerate(argv):
+        if a.startswith("--agent="):
+            return a.split("=", 1)[1].strip().lower()
+        if a == "--agent" and i + 1 < len(argv):
+            return argv[i + 1].strip().lower()
+    return os.environ.get("GNDCTRL_AGENT", "claude").strip().lower()
+
+
+AGENT = _agent_from_argv()
 PRUNE_DIRS = {"node_modules", "__pycache__", ".git", ".next", "dist", "build",
               "venv", ".venv", "target", ".mypy_cache", "coverage"}
 
@@ -59,7 +75,9 @@ def main():
             data = json.load(sys.stdin)
         except Exception:
             data = {}
-        cwd = data.get("cwd") or os.getcwd()
+        roots = data.get("workspace_roots") if isinstance(data, dict) else None
+        cwd = (data.get("cwd") if isinstance(data, dict) else None) \
+            or (roots[0] if isinstance(roots, list) and roots else None) or os.getcwd()
 
         found = sorted(set(find_docs_up(cwd)) | set(find_docs_down(cwd)))
         if not found:
@@ -72,11 +90,14 @@ def main():
             "one, you MUST first read that project's *.gndctrl document — its zone registry, "
             "@gndctrl:zone / @gndctrl:node markers, gotchas, and relevant logbook entries. "
             "Reading a README/TODO/notes file is NOT a substitute. Enforcement is mechanical: "
-            "a PreToolUse edit gate DENIES edits until the governing .gndctrl is read this "
+            "a pre-tool edit gate DENIES edits until the governing .gndctrl is read this "
             "session; zones marked stability=locked cannot be auto-edited at all (human "
             "clearance only); one agent per zone at a time.\n"
             "Governed projects reachable from here:\n" + listing
         )
+        if AGENT == "cursor":
+            print(json.dumps({"additional_context": ctx}))
+            return
         print(json.dumps({
             "hookSpecificOutput": {
                 "hookEventName": "SessionStart",

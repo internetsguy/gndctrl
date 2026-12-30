@@ -14,8 +14,8 @@ create logbook entries for any `@gndctrl:node` markers you place. Any agent that
 this project after you reads the same documents and picks up exactly where you left off.
 
 > **Paths:** this template uses repo-relative paths (`.gndctrl`, `/logbook/`). Deployments
-> may pin absolute paths — e.g. the pChisel reference deployment uses `/workspace/*.gndctrl`
-> and `/workspace/logbook/`, and serves the master at `GET /api/pchisel/master`. The adapter
+> may pin absolute paths — e.g. the reference deployment uses `/workspace/*.gndctrl`
+> and `/workspace/logbook/`, and serves the master at `GET /api/<platform>/master`. The adapter
 > substitutes these at install time.
 
 ---

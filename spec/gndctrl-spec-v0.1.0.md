@@ -1,7 +1,7 @@
 # gndctrl — Project Specification
 **Version:** 0.1.0-draft (rev 2)
 **Date:** 2026-03-23 · **Revised:** 2026-07-03
-**Status:** Private / Pre-release
+**Status:** Pre-release
 **Author:** Adam Harnden
 
 > **Rev 2 changes:** CRID examples corrected to the declared fleet format · zone lock table moved to a dedicated `.gndctrl.locks` runtime file · new *Cache-Stable Documents* rules · weight classes decoupled from hardcoded provider names · optional `brief:` zone field for the hot index.
@@ -203,7 +203,7 @@ Used when a file belongs to a zone the path pattern would not catch, or when a s
 
 ```python
 # @gndctrl:zone START | id=PMT://STRIPE_SYNC | deps=[AUTH://AUTH_CORE] | stability=sensitive | type=code
-# @gndctrl:zone meta | owner=adam | doc=.gndctrl#zones/stripe-sync
+# @gndctrl:zone meta | owner=payments-team | doc=.gndctrl#zones/stripe-sync
 ```
 
 Every zone has an explicit closing marker. The Auditor flags unclosed zones as integrity errors.
@@ -357,7 +357,7 @@ In fleet mode, the lock table is fleet-wide. An agent working in the `PMT` airsp
 
 `.gndctrl.locks` is JSON — one entry per currently-held zone. The reference implementation lives
 in `gndctrl` (`gndctrl lock acquire|release|list|check`, module `gndctrl.lockfile`); any harness
-may read/write the same shape directly (the pChisel reference deployment does so at its chat
+may read/write the same shape directly (the reference deployment does so at its chat
 dispatch point, keyed to the agent subprocess).
 
 ```json
@@ -685,34 +685,33 @@ gndctrl/
 - Five zone types and pre-flight contract templates defined
 - Airspace ID system and cross-airspace dep syntax defined
 - CRID format defined (single and fleet variants)
-- Spec implemented inside Chisel as the live battle-test environment
+- Spec implemented inside the reference deployment as the live battle-test environment
 
 ---
 
-> **Internal validation phases (Chisel-first, before any external release):**
-> These phases run inside the Chisel fleet. Proof they work in production is the prerequisite for everything below.
+> **Validation phases (in a reference fleet deployment, before a stable release):**
 
 ### Phase 2 — Enforcement (Auditor)
-- `pchisel_agents.py` — Auditor logic: validate zone START/END pairs, node IDs, dep resolution, no circular deps, no orphan nodes, CRID integrity
-- `POST /api/pchisel/{name}/audit` endpoint
-- Post-session Auditor hook in `chisel-base/backend/routes/chat.py`
+- Auditor logic: validate zone START/END pairs, node IDs, dep resolution, no circular deps, no orphan nodes, CRID integrity
+- An audit endpoint or command the platform can call
+- A post-session Auditor hook in the platform's chat or task runner
 
-### Phase 2.5 — Compact Button Integration
-- Update `compact_chat()` to write structured entries to the project `.gndctrl` doc instead of `docs/notes.md`
+### Phase 2.5 — Session compaction
+- When a session is compacted, write structured entries to the project `.gndctrl` doc instead of free-form notes
 
 ### Phase 3 — Self-Maintenance (Writer)
-- `pchisel_agents.py` — Writer logic: session decisions → decision_log entries, novel node markers → logbook entries
-- `POST /api/pchisel/{name}/write` endpoint
+- Writer logic: session decisions → decision_log entries, novel node markers → logbook entries
+- A write endpoint or command the platform can call
 - Token metrics logging (pre vs. post-gndctrl baseline)
 
 ### Phase 4 — Rollout & Validation
-- Upgrade all active project pchisel.md files
+- Migrate existing projects' context files to `.gndctrl`
 - Confirm Auditor runs clean across all annotated projects
 - Run full system across multiple real concurrent projects — validate zone locking, pre-flight, dep resolution, Writer
 
 ---
 
-> **External launch phases (after Phase 4 proves the system):**
+> **Release phases (after Phase 4 proves the system):**
 
 ### Phase 5 — The CLI
 - `gndctrl init` — scaffold a project, detect single vs fleet mode from folder structure
@@ -743,49 +742,17 @@ gndctrl/
 
 ---
 
-## Monetisation Strategy (TBD — pre-decision)
+## Name
 
-**Option A — Open Core**
-Spec + CLI + single mode are free and open source. Fleet mode, GitHub Action, hosted dashboard, and multi-agent scheduler are paid. gndctrl.dev is the commercial SaaS.
-
-**Option B — Source Available**
-All code is visible but not open source (BSL or SSPL licence). Commercial use requires a paid agreement. Prevents competitors forking and competing directly.
-
-**Decision criteria:** Resolve before any public launch. Lean towards Source Available until ecosystem is established, then consider opening the spec layer fully. Consult IP lawyer before publishing anything publicly.
-
----
-
-## Name & Brand
-
-**Product name:** gndctrl
-**Full name:** Ground Control
-**Domain:** gndctrl.dev (confirmed available 2026-03-23)
-**Backup:** gndctrl.io (confirmed available 2026-03-23)
-**Future:** gndctrl.com — make offer once product has traction
-**GitHub:** Personal account for now, migrate to `gndctrl` org when ready to go public
+**Product name:** gndctrl (Ground Control) · **Site:** gndctrl.dev
 
 **Why the name:** Ground Control is the ATC authority before anything moves. Before any agent touches any zone, it checks in with gndctrl. The dropped vowel (`ctrl`) signals developer tooling and doubles as a reference to the Ctrl key — control, literally. The ATC metaphor scales naturally from a single project (one airport) to a full platform (regional airspace) without the name losing meaning.
 
 ---
 
-## Relationship to pChisel
+## Origin and reference deployment
 
-gndctrl originates from the context-management system built inside **pChisel** (a multi-tenant AI dev platform). pChisel is a fleet-mode environment by nature — multiple containerised projects, parallel agents, a master control layer. This makes it the ideal battle-testing ground for gndctrl's fleet mode before any public release.
-
-**Current implementation state (as of 2026-03-24):**
-- `chisel.master.gndctrl` — master fleet document; served to agents at container boot via `GET /api/pchisel/master`
-- `pchisel-app.gndctrl` — platform project document with 6 live zones: AUTH_CORE, PROJECT_MGMT, CONTAINER_ORCHESTRATION, KEY_STORE, ROUTING, GNDCTRL_API
-- `logbook/` — 3 CRID-indexed entries in production (CHI-AUTH-20260324-001, CHI-CONT-20260324-001, CHI-CONT-20260324-002)
-- `gndctrl-agent-contract.md` — fleet-mode contract deployed to all AI provider paths at container boot
-- `gndctrl-agent-contract.md` (single-mode) — contract for tenant project containers using `@gndctrl:zone` markers
-- Zone markers in `backend/routes/` (fleet) and `backend/scheduler_dispatch.py`
-- Template `project.gndctrl` scaffolded for all new workspace projects
-
-The internal build roadmap (Auditor → Writer → multi-agent routing → full fleet validation across real projects) must complete before any external release or public conversation about the product.
-
-Once proven, gndctrl is extracted as a standalone product. Chisel becomes the reference implementation of fleet mode and the premium hosted environment. gndctrl.dev becomes the public product, with single mode as the accessible entry point and fleet mode as the upgrade path.
-
-**This project is independent of Redbrick.** It is a personal project and must remain private until the monetisation strategy is resolved and the product is ready for public launch.
+gndctrl grew out of the context-management system of a multi-tenant AI development platform, which is a fleet-mode environment by nature: many containerised projects, parallel agents and a master control layer. That platform remains the reference implementation of fleet mode. Mentions of a "reference deployment" or "reference platform" in this repository's docs refer to it; nothing in gndctrl depends on it.
 
 ---
 
@@ -819,17 +786,11 @@ Once proven, gndctrl is extracted as a standalone product. Chisel becomes the re
 ---
 
 ## Status
-- [x] Register gndctrl.dev
 - [x] Write gndctrl-spec v0.1.0 (this document)
-- [x] Build zone marker format into Chisel as fleet mode battle test (Phase 1 complete 2026-03-23)
-  - 6 zones live in pchisel-app, master + project .gndctrl files, logbook with 3 entries, agent contracts deployed
-- [x] Create private GitHub repo — https://github.com/internetsguy/gndctrl
-- [x] Build gndctrl CLI v0.1.0 — init, audit, preflight, zones (2026-03-27)
-- [ ] Phase 2 — Auditor enforcement (in progress internally)
+- [x] Fleet mode proven in a reference deployment (Phase 1)
+- [x] gndctrl CLI v0.1.0 — init, audit, preflight, zones
+- [x] Air Traffic Control hooks — edit gate, ops gate, session-start, channel gate
+- [ ] Phase 2 — Auditor enforcement
 - [ ] Phase 3 — Writer self-maintenance
 - [ ] Phase 4 — Fleet validation across multiple real projects
-- [ ] Build GitHub Action (single mode first)
-- [ ] Add fleet mode to GitHub Action
-- [ ] Decide monetisation model
-- [ ] Consult IP lawyer before public launch
-- [ ] Public launch
+- [ ] GitHub Action (single mode first, then fleet mode)

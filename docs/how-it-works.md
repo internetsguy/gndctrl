@@ -105,7 +105,7 @@ This is the line between gndctrl and a prompt file. gndctrl enforcement is two-l
 - **Hard** — guardrails the agent *cannot talk its way past*, enforced by the runtime that launches
   the agent rather than requested in a prompt.
 
-**This is live, not theoretical** on the reference deployment (pChisel), at two enforcement points:
+**This is live, not theoretical** on the reference deployment, at two enforcement points:
 
 - **Per-edit read-gate (Claude Code).** A pre-tool hook sits in front of every file edit. If the
   agent tries to modify a file in a governed zone *before it has read that zone's `.gndctrl`*, the

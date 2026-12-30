@@ -16,7 +16,7 @@ plus machine-readable evidence for a reviewer to approve.
 
 1. **Standalone CLI (public product):** a developer runs it in a terminal, reads the report,
    edits the draft, renames it to adopt.
-2. **pChisel (reference platform):** the end user **never touches a terminal and never reads
+2. **Hosted platform (as in the reference deployment):** the end user **never touches a terminal and never reads
    a file.** The platform or agent invokes the CLI; the agent presents the proposed zones
    conversationally ("I found 4 areas — your login code looks sensitive, want me to protect
    it?") or the dashboard renders them from the JSON report; acceptance happens via an agent
@@ -50,7 +50,7 @@ Options:
   --max-zones <n>         cap proposed zones, merge smallest into parent (default 12)
   --lang <auto|py|js|go>  import-graph parser selection (default auto by extension census)
   --draft-only            allow running when .gndctrl already exists (writes draft beside it)
-  --format json|md|both   report format (default: both; pChisel invokes with json)
+  --format json|md|both   report format (default: both; a platform invokes with json)
 ```
 
 Outputs:
@@ -66,12 +66,12 @@ Outputs:
 Two paths, same result:
 
 - **Terminal (standalone):** review the draft, edit, rename `.gndctrl.draft` → `.gndctrl`.
-- **Programmatic (pChisel / agents):**
+- **Programmatic (platforms / agents):**
   `gndctrl init --accept-draft [--only-zones AUTH,API] [--set AUTH.stability=locked]`
   Validates the draft against the schema, applies any per-zone overrides gathered from the
   in-chat/dashboard review, writes `.gndctrl`, deletes the draft, exits 0. Partial acceptance
   (`--only-zones`) writes the accepted zones and leaves the rest in the draft for a later
-  round. This is the path the pChisel agent uses after the user approves in conversation —
+  round. This is the path a platform's agent uses after the user approves in conversation —
   the user answers questions in chat; the agent translates answers into `--accept-draft` flags.
 
 ---

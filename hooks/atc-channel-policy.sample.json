@@ -1,0 +1,35 @@
+{
+  "_comment": "EXAMPLE channel gate policy. Copy to ~/.claude/atc-channel-policy.json and replace every value with your own. It only applies to turns that arrive through the named Claude Code channel(s); typed turns are untouched. This example is a device with a voice channel that must never move hardware or change its own governance from a spoken turn.",
+  "channel": "voice",
+  "fail_closed": true,
+  "registries": [
+    "~/projects/my-device/my-device.gndctrl"
+  ],
+  "locked_zones": [
+    "ACTUATORS",
+    "MOTION",
+    "CALIBRATION"
+  ],
+  "locked_imports": [
+    "serial",
+    "smbus",
+    "smbus2",
+    "RPi.GPIO",
+    "gpiozero",
+    "bleak",
+    "rclpy"
+  ],
+  "locked_commands": [
+    "i2c(set|get|detect|transfer)",
+    "/dev/(ttyUSB|ttyACM|i2c-)",
+    "bluetoothctl",
+    "avrdude",
+    "arduino-cli.*upload",
+    "ros2 +(topic +pub|service +call|action +send_goal)",
+    "curl .*localhost:[0-9]+/(move|arm|motor)"
+  ],
+  "protected_paths": [
+    "~/.claude/",
+    "*.gndctrl"
+  ]
+}
