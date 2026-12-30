@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gndctrl"
-version = "0.1.0"
+version = "1.26.2"
 description = "Zone-based governance and enforcement layer for AI agents in codebases"
 readme = "README.md"
 license = { text = "Apache-2.0" }

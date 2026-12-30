@@ -228,7 +228,7 @@ Disable: remove its PreToolUse entry, or start Claude Code with
 
 The recommended path is the repo installer, which copies both hooks, seeds the hazard
 registry, and merges the `PreToolUse` entries into `~/.claude/settings.json` idempotently.
-Set `GNDCTRL_REF=<branch>` to install from a branch instead of `master`:
+Set `GNDCTRL_REF=<branch or tag>` to install from something other than the pinned release:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/internetsguy/gndctrl/master/install.sh | bash

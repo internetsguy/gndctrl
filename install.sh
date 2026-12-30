@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 set -e
 
+# Pinned release: bump VERSION (and tag it) to ship a new one.
+VERSION="v1.26.2"
 REPO="https://github.com/internetsguy/gndctrl.git"
-REF="${GNDCTRL_REF:-master}"   # branch or tag to install from (e.g. GNDCTRL_REF=my-branch)
+REF="${GNDCTRL_REF:-$VERSION}"   # tag or branch to install from (e.g. GNDCTRL_REF=my-branch)
 RAW="https://raw.githubusercontent.com/internetsguy/gndctrl/${REF}"
 MIN_PYTHON="3.9"
 CLAUDE_DIR="${HOME}/.claude"
 HOOK_DIR="${CLAUDE_DIR}/hooks"
 
 # Run from a clone (./install.sh)? Then install that checkout's CLI and hooks instead of
-# downloading master. Piped through `curl | bash` there is no checkout, so it downloads.
+# downloading the pinned release. Piped through `curl | bash` there is no checkout, so it downloads.
 LOCAL_SRC=""
 if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
     _here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -52,7 +54,7 @@ if ! python3 -m pip --version &>/dev/null; then
 fi
 
 # ── Install ───────────────────────────────────────────────────────────────────
-echo "  Installing gndctrl from GitHub..."
+echo "  Installing gndctrl ${REF} from GitHub..."
 echo ""
 
 if [ -n "$LOCAL_SRC" ]; then

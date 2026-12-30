@@ -10,6 +10,8 @@ import click
 from rich.console import Console
 from rich.table import Table
 
+from gndctrl import __version__
+
 console = Console()
 
 STABILITY_COLOURS = {
@@ -43,7 +45,7 @@ def _load_or_exit(path: Path) -> "GndctrlDocument":
 # ── CLI group ─────────────────────────────────────────────────────────────────
 
 @click.group()
-@click.version_option("0.1.0", prog_name="gndctrl")
+@click.version_option(__version__, prog_name="gndctrl")
 def main():
     """gndctrl — Ground Control for your codebase.
 
