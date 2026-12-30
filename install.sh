@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 set -e
 
+# Pinned release: bump VERSION (and tag it) to ship a new one.
+VERSION="v1.26.2"
 REPO="https://github.com/internetsguy/gndctrl.git"
-RAW="https://raw.githubusercontent.com/internetsguy/gndctrl/master"
+RAW="https://raw.githubusercontent.com/internetsguy/gndctrl/${VERSION}"
 MIN_PYTHON="3.9"
 CLAUDE_DIR="${HOME}/.claude"
 HOOK_DIR="${CLAUDE_DIR}/hooks"
@@ -41,10 +43,10 @@ if ! python3 -m pip --version &>/dev/null; then
 fi
 
 # ── Install ───────────────────────────────────────────────────────────────────
-echo "  Installing gndctrl from GitHub..."
+echo "  Installing gndctrl ${VERSION} from GitHub..."
 echo ""
 
-python3 -m pip install --quiet "git+${REPO}"
+python3 -m pip install --quiet "git+${REPO}@${VERSION}"
 
 green "  ✓ gndctrl CLI installed"
 echo ""
